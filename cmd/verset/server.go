@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,12 +23,16 @@ import (
 	"github.com/verset-dev/verset/internal/config"
 	"github.com/verset-dev/verset/internal/domain"
 	"github.com/verset-dev/verset/internal/store/sqlite"
+	"github.com/verset-dev/verset/internal/vcs/gitgw"
+	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/verset-dev/verset/internal/vcs/mirror"
 )
 
 type server struct {
 	cfg    *config.Config
 	store  *sqlite.Store
 	tokens *auth.TokenService
+	httpGW *gitgw.HTTPHandler
 	logger *slog.Logger
 }
 
@@ -52,11 +58,81 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}()
 
 	logger := newLogger(cfg.LogLevel, stdout)
+
+	exePath, _ := os.Executable()
+	engine, err := jjengine.NewEngine(ctx, cfg, store, jjengine.WithHookBinary(exePath))
+	if err != nil {
+		return fmt.Errorf("init jjengine: %w", err)
+	}
+	if err := engine.ReconcileOnStartup(ctx); err != nil {
+		return fmt.Errorf("reconcile startup state: %w", err)
+	}
+
+	sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	hookSrv, err := gitgw.NewHookServer(cfg, engine, exePath)
+	if err != nil {
+		return fmt.Errorf("init hook server: %w", err)
+	}
+	if err := hookSrv.Start(sigCtx); err != nil {
+		return fmt.Errorf("start hook server: %w", err)
+	}
+	defer func() {
+		_ = hookSrv.Close()
+	}()
+
 	tokenSvc := auth.NewTokenServiceFromStore(store)
+	gwDeps := gitgw.GatewayDeps{
+		Config: cfg,
+		Repos:  store,
+		Users:  store,
+		Tokens: tokenSvc,
+		Audits: store,
+		Hooks:  hookSrv,
+		GitBin: cfg.GitBin,
+	}
+
+	httpGW, err := gitgw.NewHTTPHandler(gwDeps)
+	if err != nil {
+		return fmt.Errorf("init smart http gateway: %w", err)
+	}
+
+	var sshSrv *gitgw.SSHServer
+	sshAddr := strings.TrimSpace(cfg.SSHAddr)
+	if sshAddr != "" && !strings.EqualFold(sshAddr, "disabled") && !strings.EqualFold(sshAddr, "none") {
+		sshSrv, err = gitgw.NewSSHServer(gwDeps)
+		if err != nil {
+			return fmt.Errorf("init git ssh server: %w", err)
+		}
+		if err := sshSrv.Start(sigCtx); err != nil {
+			return fmt.Errorf("start git ssh server: %w", err)
+		}
+		defer func() {
+			_ = sshSrv.Close()
+		}()
+	}
+
+	syncer := mirror.NewSyncer(cfg, store, engine)
+	scheduler := mirror.NewScheduler(cfg, store, syncer,
+		mirror.WithErrorHandler(func(repoID string, syncErr error) {
+			logger.Warn("background mirror sync failed", "repo_id", repoID, "error", syncErr)
+		}),
+	)
+	if err := scheduler.Start(sigCtx); err != nil {
+		return fmt.Errorf("start mirror scheduler: %w", err)
+	}
+	defer func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = scheduler.Stop(drainCtx)
+	}()
+
 	srv := &server{
 		cfg:    cfg,
 		store:  store,
 		tokens: tokenSvc,
+		httpGW: httpGW,
 		logger: logger,
 	}
 
@@ -71,14 +147,19 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	errCh := make(chan error, 1)
 	go func() {
+		sshListenAddr := "disabled"
+		if sshSrv != nil {
+			sshListenAddr = sshSrv.Addr()
+		}
 		logger.Info("verset server listening",
-			"addr", ln.Addr().String(),
+			"http_addr", ln.Addr().String(),
+			"ssh_addr", sshListenAddr,
+			"hook_sock", hookSrv.SocketPath(),
 			"data_dir", cfg.DataDir,
+			"git_version", engine.GitVersion(),
+			"jj_version", engine.JJVersion(),
 			"verify_runner", cfg.VerifyRunner,
 		)
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -87,27 +168,50 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		close(errCh)
 	}()
 
+	var serveErr error
 	select {
 	case err := <-errCh:
-		if err != nil {
-			return err
-		}
-		return nil
+		serveErr = err
 	case <-sigCtx.Done():
 		logger.Info("shutting down verset server")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("http shutdown: %w", err)
-		}
-		return <-errCh
 	}
+
+	// Ordered graceful shutdown: HTTP -> SSH -> Mirror Scheduler -> Hook Server -> SQLite Store.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var shutdownErrs []error
+	if serveErr != nil {
+		shutdownErrs = append(shutdownErrs, serveErr)
+	}
+	if err := httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		shutdownErrs = append(shutdownErrs, fmt.Errorf("http shutdown: %w", err))
+	}
+	if err := <-errCh; err != nil && serveErr == nil {
+		shutdownErrs = append(shutdownErrs, err)
+	}
+	if sshSrv != nil {
+		if err := sshSrv.Close(); err != nil {
+			shutdownErrs = append(shutdownErrs, fmt.Errorf("ssh shutdown: %w", err))
+		}
+	}
+	if err := scheduler.Stop(shutdownCtx); err != nil {
+		shutdownErrs = append(shutdownErrs, fmt.Errorf("mirror scheduler shutdown: %w", err))
+	}
+	if err := hookSrv.Close(); err != nil {
+		shutdownErrs = append(shutdownErrs, fmt.Errorf("hook server shutdown: %w", err))
+	}
+
+	return errors.Join(shutdownErrs...)
 }
 
 func (s *server) routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Get("/api/v1/healthz", s.handleHealthz)
+	if s.httpGW != nil {
+		s.httpGW.Mount(r)
+	}
 	return r
 }
 

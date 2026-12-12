@@ -86,6 +86,34 @@ func (s *Store) GetUserByEmail(ctx context.Context, email string) (*domain.User,
 	return scanUser(row)
 }
 
+// GetUserBySSHKeyFingerprint resolves an active user matching the given SSH key fingerprint
+// inside ssh_public_keys_json, supporting object entries ($.fingerprint / $.fingerprint_sha256)
+// as well as plain string entries.
+func (s *Store) GetUserBySSHKeyFingerprint(ctx context.Context, fingerprint string) (*domain.User, error) {
+	fp := strings.TrimSpace(fingerprint)
+	if fp == "" {
+		return nil, domain.ErrNotFound
+	}
+	row := s.r().QueryRowContext(ctx, `
+		SELECT DISTINCT
+			u.id, u.username, u.email, u.display_name, u.password_hash,
+			u.role, u.is_active, u.ssh_public_keys_json, u.created_at, u.updated_at
+		FROM users u, json_each(u.ssh_public_keys_json) k
+		WHERE u.is_active = 1
+		  AND (
+		      (k.type = 'object' AND (
+		          json_extract(k.value, '$.fingerprint') = ?
+		          OR json_extract(k.value, '$.fingerprint_sha256') = ?
+		      ))
+		      OR (k.type = 'text' AND k.value = ?)
+		  )
+		ORDER BY u.id ASC
+		LIMIT 1`,
+		fp, fp, fp,
+	)
+	return scanUser(row)
+}
+
 // UpdateUser updates mutable user attributes by ID.
 func (s *Store) UpdateUser(ctx context.Context, user *domain.User) error {
 	if user == nil || strings.TrimSpace(user.ID) == "" {

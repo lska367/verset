@@ -78,6 +78,9 @@ func (m *memStore) GetUserByUsername(context.Context, string) (*domain.User, err
 func (m *memStore) GetUserByEmail(context.Context, string) (*domain.User, error) {
 	return nil, domain.ErrNotFound
 }
+func (m *memStore) GetUserBySSHKeyFingerprint(context.Context, string) (*domain.User, error) {
+	return nil, domain.ErrNotFound
+}
 func (m *memStore) UpdateUser(_ context.Context, u *domain.User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -250,6 +253,9 @@ func (m *memStore) UpdateIntent(_ context.Context, i *domain.Intent) error {
 
 func (m *memStore) CreateStack(context.Context, *domain.ChangeStack) error { return nil }
 func (m *memStore) GetStackByID(context.Context, string) (*domain.ChangeStack, error) {
+	return nil, domain.ErrNotFound
+}
+func (m *memStore) GetOpenStackBySourceRef(context.Context, string, string) (*domain.ChangeStack, error) {
 	return nil, domain.ErrNotFound
 }
 func (m *memStore) ListStacksByRepo(context.Context, string, *domain.StackStatus, string, int) ([]domain.ChangeStack, string, error) {
@@ -1399,5 +1405,167 @@ func TestConcurrentAuthAndTaintRace(t *testing.T) {
 	}
 	if !finalClaims.IsTainted() {
 		t.Fatal("expected token to remain tainted after concurrent external reads")
+	}
+}
+
+func TestUntaintClearsClaimsTaintReason(t *testing.T) {
+	ctx := context.Background()
+	f := newTestFixture(t)
+
+	minted, err := f.svc.MintCapabilityToken(ctx, auth.MintTokenRequest{
+		TokenKind:       domain.TokenKindAgentCapability,
+		OperatorID:      f.alice.ID,
+		AgentIdentityID: &f.claude.ID,
+		RepoID:          &f.repo1.ID,
+		IntentID:        &f.intent1.ID,
+		Scopes:          []domain.Scope{domain.ScopeReadRepo, domain.ScopeReadExternalContext},
+	})
+	if err != nil {
+		t.Fatalf("mint failed: %v", err)
+	}
+
+	claims, err := f.svc.AuthenticateAgentToken(ctx, minted.PlaintextToken, auth.AuthOptions{})
+	if err != nil {
+		t.Fatalf("auth failed: %v", err)
+	}
+	if err := f.svc.MarkTainted(ctx, minted.Token.ID, domain.TaintTainted, "read_untrusted:pr/77", auth.AuditMeta{}); err != nil {
+		t.Fatalf("MarkTainted failed: %v", err)
+	}
+	if err := f.svc.AuthorizeToolOrAction(ctx, claims, auth.ActionAuthRequest{
+		Action: auth.ActionReadRepo,
+	}); err != nil {
+		t.Fatalf("read_repo while tainted failed: %v", err)
+	}
+	if claims.TaintState != domain.TaintTainted || claims.TaintReason != "read_untrusted:pr/77" {
+		t.Fatalf("expected tainted reason synced to claims, got state=%s reason=%q", claims.TaintState, claims.TaintReason)
+	}
+
+	// Untaint in DB; reusing stale claims pointer must clear BOTH TaintState and TaintReason.
+	if err := f.svc.UntaintByHuman(ctx, f.alice.ID, minted.Token.ID, "verified safe input", auth.AuditMeta{}); err != nil {
+		t.Fatalf("UntaintByHuman failed: %v", err)
+	}
+	if err := f.svc.AuthorizeToolOrAction(ctx, claims, auth.ActionAuthRequest{
+		Action: auth.ActionReadRepo,
+	}); err != nil {
+		t.Fatalf("read_repo after untaint failed: %v", err)
+	}
+	if claims.TaintState != domain.TaintClean || claims.TaintReason != "" {
+		t.Fatalf("expected claims.TaintState=clean and empty TaintReason after untaint, got state=%s reason=%q",
+			claims.TaintState, claims.TaintReason)
+	}
+}
+
+func TestAuthorizeReviewDecisionRefreshesPersistedToken(t *testing.T) {
+	ctx := context.Background()
+	f := newTestFixture(t)
+
+	change := domain.Change{
+		ID:                       domain.MustNewID(),
+		RepoID:                   f.repo1.ID,
+		StackID:                  domain.MustNewID(),
+		JJChangeID:               strings.Repeat("p", 32),
+		OperatorID:               f.alice.ID,
+		AgentIdentityID:          &f.claude.ID,
+		ReviewState:              domain.ReviewPending,
+		ConflictState:            domain.ConflictClean,
+		LatestVerificationStatus: domain.VerificationPassed,
+		CreatedAt:                domain.FormatUTC(f.now),
+		UpdatedAt:                domain.FormatUTC(f.now),
+	}
+	_ = f.store.CreateChange(ctx, &change)
+
+	// 1. Stale claims with clean in-memory state, but DB token gets tainted after authentication.
+	tokTaint, err := f.svc.MintCapabilityToken(ctx, auth.MintTokenRequest{
+		TokenKind:       domain.TokenKindAgentCapability,
+		OperatorID:      f.bob.ID,
+		AgentIdentityID: &f.reviewer.ID,
+		RepoID:          &f.repo1.ID,
+		Scopes:          []domain.Scope{domain.ScopeReadRepo, domain.ScopeWriteReviewFeedback},
+		TTL:             time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("mint tokTaint failed: %v", err)
+	}
+	staleTaintedClaims, err := f.svc.AuthenticateAgentToken(ctx, tokTaint.PlaintextToken, auth.AuthOptions{})
+	if err != nil {
+		t.Fatalf("auth tokTaint failed: %v", err)
+	}
+	if err := f.svc.MarkTainted(ctx, tokTaint.Token.ID, domain.TaintTainted, "external:issue/5", auth.AuditMeta{}); err != nil {
+		t.Fatalf("MarkTainted failed: %v", err)
+	}
+	if _, err := f.svc.AuthorizeReviewDecision(ctx, auth.ReviewAuthRequest{
+		RepoID:              f.repo1.ID,
+		ChangeID:            change.ID,
+		ReviewerAgentClaims: staleTaintedClaims,
+		Decision:            domain.ReviewDecisionCommented,
+	}); !errors.Is(err, domain.ErrTaintedForbidden) {
+		t.Fatalf("expected ErrTaintedForbidden when DB token tainted despite stale claims, got %v", err)
+	}
+	if !staleTaintedClaims.IsTainted() || staleTaintedClaims.TaintReason != "external:issue/5" {
+		t.Fatalf("expected stale claims refreshed from DB, got state=%s reason=%q", staleTaintedClaims.TaintState, staleTaintedClaims.TaintReason)
+	}
+
+	// Untainting DB token clears stale TaintReason and allows non-self review feedback.
+	if err := f.svc.UntaintByHuman(ctx, f.bob.ID, tokTaint.Token.ID, "cleared", auth.AuditMeta{}); err != nil {
+		t.Fatalf("UntaintByHuman failed: %v", err)
+	}
+	res, err := f.svc.AuthorizeReviewDecision(ctx, auth.ReviewAuthRequest{
+		RepoID:              f.repo1.ID,
+		ChangeID:            change.ID,
+		ReviewerAgentClaims: staleTaintedClaims,
+		Decision:            domain.ReviewDecisionCommented,
+	})
+	if err != nil || !res.Allowed() {
+		t.Fatalf("expected review allowed after untaint, got res=%+v err=%v", res, err)
+	}
+	if staleTaintedClaims.TaintReason != "" {
+		t.Fatalf("expected stale TaintReason cleared, got %q", staleTaintedClaims.TaintReason)
+	}
+
+	// 2. Revoked token rejected even when called directly without HTTP middleware.
+	if err := f.svc.RevokeToken(ctx, f.bob.ID, tokTaint.Token.ID, auth.AuditMeta{}); err != nil {
+		t.Fatalf("RevokeToken failed: %v", err)
+	}
+	if _, err := f.svc.AuthorizeReviewDecision(ctx, auth.ReviewAuthRequest{
+		RepoID:              f.repo1.ID,
+		ChangeID:            change.ID,
+		ReviewerAgentClaims: staleTaintedClaims,
+		Decision:            domain.ReviewDecisionCommented,
+	}); !errors.Is(err, domain.ErrTokenRevoked) {
+		t.Fatalf("expected ErrTokenRevoked for revoked token, got %v", err)
+	}
+	lastEv, ok := f.store.lastAuditEvent()
+	if !ok || lastEv.EventType != "auth.denied" {
+		t.Fatalf("expected auth.denied audit event on revoked direct review call, got %+v", lastEv)
+	}
+
+	// 3. Expired token rejected and audited even when called directly without HTTP middleware.
+	tokExp, err := f.svc.MintCapabilityToken(ctx, auth.MintTokenRequest{
+		TokenKind:       domain.TokenKindAgentCapability,
+		OperatorID:      f.bob.ID,
+		AgentIdentityID: &f.reviewer.ID,
+		RepoID:          &f.repo1.ID,
+		Scopes:          []domain.Scope{domain.ScopeReadRepo, domain.ScopeWriteReviewFeedback},
+		TTL:             15 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("mint tokExp failed: %v", err)
+	}
+	staleExpClaims, err := f.svc.AuthenticateAgentToken(ctx, tokExp.PlaintextToken, auth.AuthOptions{})
+	if err != nil {
+		t.Fatalf("auth tokExp failed: %v", err)
+	}
+	f.now = f.now.Add(16 * time.Minute)
+	if _, err := f.svc.AuthorizeReviewDecision(ctx, auth.ReviewAuthRequest{
+		RepoID:              f.repo1.ID,
+		ChangeID:            change.ID,
+		ReviewerAgentClaims: staleExpClaims,
+		Decision:            domain.ReviewDecisionChangesRequested,
+	}); !errors.Is(err, domain.ErrTokenExpired) {
+		t.Fatalf("expected ErrTokenExpired for expired token, got %v", err)
+	}
+	lastEv, ok = f.store.lastAuditEvent()
+	if !ok || lastEv.EventType != "auth.denied" {
+		t.Fatalf("expected auth.denied audit event on expired direct review call, got %+v", lastEv)
 	}
 }

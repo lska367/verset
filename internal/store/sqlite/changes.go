@@ -143,6 +143,22 @@ func (s *Store) GetStackByID(ctx context.Context, id string) (*domain.ChangeStac
 	return scanStack(row)
 }
 
+// GetOpenStackBySourceRef resolves the latest open or merging ChangeStack for a Git sourceRef.
+func (s *Store) GetOpenStackBySourceRef(ctx context.Context, repoID, sourceRef string) (*domain.ChangeStack, error) {
+	if strings.TrimSpace(repoID) == "" || strings.TrimSpace(sourceRef) == "" {
+		return nil, domain.ErrNotFound
+	}
+	row := s.r().QueryRowContext(ctx, `
+		SELECT `+stackColumns+`
+		FROM change_stacks
+		WHERE repo_id = ? AND source_ref = ? AND status IN ('open', 'merging')
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`,
+		repoID, sourceRef,
+	)
+	return scanStack(row)
+}
+
 // ListStacksByRepo lists ChangeStacks in a repository ordered newest-first with UUIDv7 keyset pagination.
 func (s *Store) ListStacksByRepo(ctx context.Context, repoID string, status *domain.StackStatus, cursor string, limit int) ([]domain.ChangeStack, string, error) {
 	if status != nil && !status.Valid() {

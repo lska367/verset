@@ -47,9 +47,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "repo":
+		if err := runRepo(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset repo: %v\n", err)
+			return 1
+		}
+		return 0
+	case "mirror":
+		if err := runMirror(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset mirror: %v\n", err)
+			return 1
+		}
+		return 0
 	case "token":
 		if err := runToken(context.Background(), args[1:], stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "verset token: %v\n", err)
+			return 1
+		}
+		return 0
+	case "internal-hook":
+		if err := runInternalHook(context.Background(), args[1:], os.Stdin, stdout, stderr); err != nil {
 			return 1
 		}
 		return 0
@@ -67,11 +84,14 @@ Usage:
   verset <command> [flags]
 
 Commands:
-  serve       Start the Verset control plane HTTP server
-  migrate     Apply embedded SQLite database migrations and print schema version
-  token       Manage local capability tokens (vsc_*) and human CLI PATs (vsp_*)
-  version     Print Verset and Go toolchain version information
-  help        Show this help message
+  serve          Start the Verset HTTP, Git Smart HTTP/SSH, and mirror services
+  migrate        Apply embedded SQLite database migrations and print schema version
+  repo           Initialize and manage local Verset repositories
+  mirror         Synchronize upstream Git mirror repositories
+  token          Manage local capability tokens (vsc_*) and human CLI PATs (vsp_*)
+  internal-hook  Execute server-side Git hook RPC (invoked by bare repo hooks)
+  version        Print Verset and Go toolchain version information
+  help           Show this help message
 `)
 }
 

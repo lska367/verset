@@ -188,40 +188,10 @@ func (s *TokenService) AuthorizeToolOrAction(ctx context.Context, claims *domain
 	agentIDPtr := nonEmptyPtr(claims.AgentIdentityID)
 	tokenIDPtr := nonEmptyPtr(claims.TokenID)
 
-	// Refresh persisted token state so taint and revocation changes take effect
+	// Refresh persisted token state so taint, untaint, scope, and revocation changes take effect
 	// immediately even under stateless MCP 2026-07-28 requests.
-	if s.tokens != nil && claims.TokenID != "" {
-		persisted, err := s.tokens.GetTokenByID(ctx, claims.TokenID)
-		if err != nil {
-			return err
-		}
-		if persisted.RevokedAt != nil {
-			_ = s.appendAudit(ctx, auditRecord{
-				repoID:            repoIDPtr,
-				actorUserID:       &claims.OperatorID,
-				actorAgentID:      agentIDPtr,
-				capabilityTokenID: tokenIDPtr,
-				eventType:         "auth.denied",
-				severity:          domain.AuditSeveritySecurityBlock,
-				resourceType:      "capability_token",
-				resourceID:        tokenIDPtr,
-				outcome:           domain.AuditOutcomeDenied,
-				meta:              meta,
-				details:           map[string]any{"reason": "token_revoked", "action": string(req.Action)},
-			})
-			return domain.ErrTokenRevoked
-		}
-		expTime, parseErr := domain.ParseUTC(persisted.ExpiresAt)
-		if parseErr != nil || !s.now().Before(expTime) {
-			return domain.ErrTokenExpired
-		}
-		claims.TaintState = persisted.TaintState
-		if persisted.TaintReason != nil {
-			claims.TaintReason = *persisted.TaintReason
-		}
-		claims.Scopes = scopesToStrings(persisted.Scopes)
-		claims.PathGlobs = slices.Clone(persisted.WritePathGlobs)
-		claims.DenyPathGlobs = slices.Clone(persisted.DenyPathGlobs)
+	if err := s.refreshAgentClaims(ctx, claims, string(req.Action), meta); err != nil {
+		return err
 	}
 
 	// 1. Cross-repo private read/write isolation (Lethal Trifecta Leg 1).
@@ -554,6 +524,98 @@ func (s *TokenService) AuthorizeToolOrAction(ctx context.Context, claims *domain
 		claims.TaintReason = reason
 	}
 
+	return nil
+}
+
+func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.TokenClaims, actionName string, meta AuditMeta) error {
+	if s.tokens == nil {
+		return nil
+	}
+	repoIDPtr := nonEmptyPtr(claims.RepoID)
+	agentIDPtr := nonEmptyPtr(claims.AgentIdentityID)
+	if claims.TokenID == "" {
+		_ = s.appendAudit(ctx, auditRecord{
+			repoID:       repoIDPtr,
+			actorUserID:  nonEmptyPtr(claims.OperatorID),
+			actorAgentID: agentIDPtr,
+			eventType:    "auth.denied",
+			severity:     domain.AuditSeveritySecurityBlock,
+			resourceType: "capability_token",
+			outcome:      domain.AuditOutcomeDenied,
+			meta:         meta,
+			details:      map[string]any{"reason": "missing_token_id", "action": actionName},
+		})
+		return fmt.Errorf("%w: missing token_id", domain.ErrTokenInvalid)
+	}
+
+	tokenIDPtr := nonEmptyPtr(claims.TokenID)
+	persisted, err := s.tokens.GetTokenByID(ctx, claims.TokenID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			_ = s.appendAudit(ctx, auditRecord{
+				repoID:            repoIDPtr,
+				actorUserID:       nonEmptyPtr(claims.OperatorID),
+				actorAgentID:      agentIDPtr,
+				capabilityTokenID: tokenIDPtr,
+				eventType:         "auth.denied",
+				severity:          domain.AuditSeveritySecurityBlock,
+				resourceType:      "capability_token",
+				resourceID:        tokenIDPtr,
+				outcome:           domain.AuditOutcomeDenied,
+				meta:              meta,
+				details:           map[string]any{"reason": "token_not_found", "action": actionName},
+			})
+			return domain.ErrTokenInvalid
+		}
+		return err
+	}
+	if persisted.TokenKind != domain.TokenKindAgentCapability {
+		return domain.ErrTokenInvalid
+	}
+	if persisted.RevokedAt != nil {
+		_ = s.appendAudit(ctx, auditRecord{
+			repoID:            persisted.RepoID,
+			actorUserID:       &persisted.OperatorID,
+			actorAgentID:      persisted.AgentIdentityID,
+			capabilityTokenID: &persisted.ID,
+			eventType:         "auth.denied",
+			severity:          domain.AuditSeveritySecurityBlock,
+			resourceType:      "capability_token",
+			resourceID:        &persisted.ID,
+			outcome:           domain.AuditOutcomeDenied,
+			meta:              meta,
+			details:           map[string]any{"reason": "token_revoked", "action": actionName},
+		})
+		return domain.ErrTokenRevoked
+	}
+	expTime, parseErr := domain.ParseUTC(persisted.ExpiresAt)
+	if parseErr != nil || !s.now().Before(expTime) {
+		_ = s.appendAudit(ctx, auditRecord{
+			repoID:            persisted.RepoID,
+			actorUserID:       &persisted.OperatorID,
+			actorAgentID:      persisted.AgentIdentityID,
+			capabilityTokenID: &persisted.ID,
+			eventType:         "auth.denied",
+			severity:          domain.AuditSeveritySecurityBlock,
+			resourceType:      "capability_token",
+			resourceID:        &persisted.ID,
+			outcome:           domain.AuditOutcomeDenied,
+			meta:              meta,
+			details:           map[string]any{"reason": "token_expired", "action": actionName},
+		})
+		return domain.ErrTokenExpired
+	}
+
+	claims.TaintState = persisted.TaintState
+	if persisted.TaintReason != nil {
+		claims.TaintReason = *persisted.TaintReason
+	} else {
+		claims.TaintReason = ""
+	}
+	claims.Scopes = scopesToStrings(persisted.Scopes)
+	claims.PathGlobs = slices.Clone(persisted.WritePathGlobs)
+	claims.DenyPathGlobs = slices.Clone(persisted.DenyPathGlobs)
+	claims.ExpiresAt = persisted.ExpiresAt
 	return nil
 }
 

@@ -5,6 +5,11 @@ vars:
   BUILD_DIR: bin
 
 tasks:
+  fetch-jj:
+    desc: Download and verify pinned static jj v0.48.0 binary
+    cmds:
+      - ./scripts/fetch-jj-binary.sh
+
   build:
     desc: Build static control-plane binary (CGO_ENABLED=0)
     cmds:

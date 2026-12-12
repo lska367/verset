@@ -33,6 +33,7 @@ type UserStore interface {
 	GetUserByID(ctx context.Context, id string) (*User, error)
 	GetUserByUsername(ctx context.Context, username string) (*User, error)
 	GetUserByEmail(ctx context.Context, email string) (*User, error)
+	GetUserBySSHKeyFingerprint(ctx context.Context, fingerprint string) (*User, error)
 	UpdateUser(ctx context.Context, user *User) error
 }
 
@@ -79,6 +80,7 @@ type IntentStore interface {
 type ChangeStore interface {
 	CreateStack(ctx context.Context, stack *ChangeStack) error
 	GetStackByID(ctx context.Context, id string) (*ChangeStack, error)
+	GetOpenStackBySourceRef(ctx context.Context, repoID, sourceRef string) (*ChangeStack, error)
 	ListStacksByRepo(ctx context.Context, repoID string, status *StackStatus, cursor string, limit int) ([]ChangeStack, string, error)
 	ListStacksByIntent(ctx context.Context, intentID string) ([]ChangeStack, error)
 	UpdateStack(ctx context.Context, stack *ChangeStack) error

@@ -590,6 +590,9 @@ func (s *TokenService) AuthorizeReviewDecision(ctx context.Context, req ReviewAu
 		if claims.TokenKind != domain.TokenKindAgentCapability {
 			return nil, fmt.Errorf("%w: expected agent capability claims", domain.ErrForbidden)
 		}
+		if err := s.refreshAgentClaims(ctx, claims, "submit_review", meta); err != nil {
+			return nil, err
+		}
 		if claims.RepoID != change.RepoID {
 			_ = s.appendAudit(ctx, auditRecord{
 				repoID:            &change.RepoID,

@@ -780,3 +780,141 @@ func TestConcurrentWALReadWriteStress(t *testing.T) {
 		t.Fatalf("total persisted audit events = %d, want %d", total, wantTotal)
 	}
 }
+
+func TestGetUserBySSHKeyFingerprintAndOpenStackBySourceRef(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openTestStore(t)
+	fx := seedFixtures(t, st)
+	ts := domain.NowUTC()
+
+	// Seed active user with mixed object (fingerprint & fingerprint_sha256) and string elements.
+	fx.userAlice.SSHPublicKeysJSON = `[
+		{"title":"laptop","fingerprint":"SHA256:fpAliceObj","public_key":"ssh-ed25519 AAAA..."},
+		{"id":"k2","title":"workstation","fingerprint_sha256":"SHA256:fpAliceStruct","public_key":"ssh-ed25519 BBBB..."},
+		"SHA256:fpAlicePlain"
+	]`
+	fx.userAlice.UpdatedAt = domain.NowUTC()
+	if err := st.UpdateUser(ctx, fx.userAlice); err != nil {
+		t.Fatalf("UpdateUser(alice): %v", err)
+	}
+
+	// Inactive user whose key must NEVER resolve.
+	inactive := &domain.User{
+		ID:                domain.MustNewID(),
+		Username:          "dormant",
+		Email:             "dormant@verset.dev",
+		DisplayName:       "Dormant",
+		Role:              domain.UserRoleMember,
+		IsActive:          false,
+		SSHPublicKeysJSON: `[{"fingerprint":"SHA256:fpInactive","public_key":"ssh-ed25519 CCCC..."}]`,
+		CreatedAt:         ts,
+		UpdatedAt:         ts,
+	}
+	if err := st.CreateUser(ctx, inactive); err != nil {
+		t.Fatalf("CreateUser(inactive): %v", err)
+	}
+
+	for _, fp := range []string{"SHA256:fpAliceObj", "  SHA256:fpAliceStruct\n", "SHA256:fpAlicePlain"} {
+		u, err := st.GetUserBySSHKeyFingerprint(ctx, fp)
+		if err != nil {
+			t.Fatalf("GetUserBySSHKeyFingerprint(%q) error: %v", fp, err)
+		}
+		if u.ID != fx.userAlice.ID {
+			t.Fatalf("GetUserBySSHKeyFingerprint(%q) got user %q, want %q", fp, u.ID, fx.userAlice.ID)
+		}
+	}
+
+	for _, missing := range []string{"", "   ", "SHA256:unknown", "SHA256:fpInactive"} {
+		if _, err := st.GetUserBySSHKeyFingerprint(ctx, missing); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("GetUserBySSHKeyFingerprint(%q) expected ErrNotFound, got: %v", missing, err)
+		}
+	}
+
+	// Test GetOpenStackBySourceRef across open, merging, closed, and cross-repo isolation.
+	srcRef := "refs/heads/feat/ssh-gw"
+	closedRef := "refs/heads/feat/closed"
+
+	closedStack := &domain.ChangeStack{
+		ID:            domain.MustNewID(),
+		RepoID:        fx.repo.ID,
+		Title:         "Closed stack",
+		TargetBranch:  "main",
+		BaseCommitSHA: fx.stack.BaseCommitSHA,
+		Status:        domain.StackClosed,
+		SourceKind:    domain.StackSourceGitPush,
+		SourceRef:     &closedRef,
+		OperatorID:    fx.userAlice.ID,
+		IsSelected:    true,
+		CreatedAt:     ts,
+		UpdatedAt:     ts,
+	}
+	if err := st.CreateStack(ctx, closedStack); err != nil {
+		t.Fatalf("CreateStack(closed): %v", err)
+	}
+	if _, err := st.GetOpenStackBySourceRef(ctx, fx.repo.ID, closedRef); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for closed stack, got: %v", err)
+	}
+
+	mergedSameRef := &domain.ChangeStack{
+		ID:            domain.MustNewID(),
+		RepoID:        fx.repo.ID,
+		Title:         "Previously merged stack",
+		TargetBranch:  "main",
+		BaseCommitSHA: fx.stack.BaseCommitSHA,
+		Status:        domain.StackMerged,
+		SourceKind:    domain.StackSourceGitPush,
+		SourceRef:     &srcRef,
+		OperatorID:    fx.userAlice.ID,
+		IsSelected:    true,
+		CreatedAt:     ts,
+		UpdatedAt:     ts,
+	}
+	if err := st.CreateStack(ctx, mergedSameRef); err != nil {
+		t.Fatalf("CreateStack(mergedSameRef): %v", err)
+	}
+
+	openStack := &domain.ChangeStack{
+		ID:            domain.MustNewID(),
+		RepoID:        fx.repo.ID,
+		Title:         "Active SSH stack",
+		TargetBranch:  "main",
+		BaseCommitSHA: fx.stack.BaseCommitSHA,
+		Status:        domain.StackOpen,
+		SourceKind:    domain.StackSourceGitPush,
+		SourceRef:     &srcRef,
+		OperatorID:    fx.userAlice.ID,
+		IsSelected:    true,
+		CreatedAt:     domain.NowUTC(),
+		UpdatedAt:     domain.NowUTC(),
+	}
+	if err := st.CreateStack(ctx, openStack); err != nil {
+		t.Fatalf("CreateStack(openStack): %v", err)
+	}
+
+	gotStack, err := st.GetOpenStackBySourceRef(ctx, fx.repo.ID, srcRef)
+	if err != nil {
+		t.Fatalf("GetOpenStackBySourceRef(open): %v", err)
+	}
+	if gotStack.ID != openStack.ID {
+		t.Fatalf("GetOpenStackBySourceRef(open) = %q, want %q", gotStack.ID, openStack.ID)
+	}
+
+	// Merging status also counts as active in-flight stack.
+	openStack.Status = domain.StackMerging
+	openStack.UpdatedAt = domain.NowUTC()
+	if err := st.UpdateStack(ctx, openStack); err != nil {
+		t.Fatalf("UpdateStack(merging): %v", err)
+	}
+	gotMerging, err := st.GetOpenStackBySourceRef(ctx, fx.repo.ID, srcRef)
+	if err != nil || gotMerging.ID != openStack.ID {
+		t.Fatalf("GetOpenStackBySourceRef(merging) = (%v, %v), want %q", gotMerging, err, openStack.ID)
+	}
+
+	// Cross-repo and empty-arg checks.
+	if _, err := st.GetOpenStackBySourceRef(ctx, domain.MustNewID(), srcRef); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for different repo_id, got: %v", err)
+	}
+	if _, err := st.GetOpenStackBySourceRef(ctx, fx.repo.ID, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for empty sourceRef, got: %v", err)
+	}
+}
