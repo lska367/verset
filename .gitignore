@@ -1,0 +1,47 @@
+# Go build artifacts and binaries
+/verset
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Test coverage profiles
+coverage.out
+coverage.html
+*.coverprofile
+
+# SQLite databases and WAL/SHM files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Frontend dependencies and static build output
+node_modules/
+web/build/
+web/.svelte-kit/
+web/dist/
+
+# Environment and secret files
+.env
+.env.*
+!.env.example
+
+# Temporary workspace and Verset runtime scratch
+.verset-tmp/
+tmp/
+
+# IDE and OS temporary files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

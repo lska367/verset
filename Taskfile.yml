@@ -1,0 +1,40 @@
+version: '3'
+
+vars:
+  BIN_NAME: verset
+  BUILD_DIR: bin
+
+tasks:
+  build:
+    desc: Build static control-plane binary (CGO_ENABLED=0)
+    cmds:
+      - mkdir -p {{.BUILD_DIR}}
+      - CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o {{.BUILD_DIR}}/{{.BIN_NAME}} ./cmd/verset
+
+  test:
+    desc: Run all tests with race detector
+    cmds:
+      - go test -count=1 -race ./...
+
+  vet:
+    desc: Run go vet across all packages
+    cmds:
+      - go vet ./...
+
+  license-check:
+    desc: Verify ADR-004 permissive-only Go dependency licenses
+    cmds:
+      - ./scripts/license-audit.sh
+
+  tidy:
+    desc: Tidy Go module manifests
+    cmds:
+      - go mod tidy
+
+  check:
+    desc: Run vet, race tests, license audit, and static build
+    deps:
+      - vet
+      - test
+      - license-check
+      - build
