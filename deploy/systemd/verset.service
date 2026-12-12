@@ -1,0 +1,29 @@
+[Unit]
+Description=Verset AI-Native Code Hosting & Collaboration Control Plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=verset
+Group=verset
+ExecStart=/usr/local/bin/verset serve
+EnvironmentFile=-/etc/verset/verset.env
+StateDirectory=verset
+WorkingDirectory=/var/lib/verset
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/verset
+MemoryMax=1536M
+
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -34,9 +34,40 @@ tasks:
       - go vet ./...
 
   license-check:
-    desc: Verify ADR-004 permissive-only Go dependency licenses
+    desc: Verify ADR-004 permissive-only Go and NPM dependency licenses
     cmds:
       - ./scripts/license-audit.sh
+
+  notices:
+    desc: Deterministically regenerate THIRD_PARTY_NOTICES (Go + NPM + external CLIs)
+    cmds:
+      - ./scripts/generate-notices.sh
+
+  vulncheck:
+    desc: Run govulncheck across Go workspace packages
+    cmds:
+      - |
+        if command -v govulncheck >/dev/null 2>&1; then
+          govulncheck ./...
+        else
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        fi
+
+  docker-build:
+    desc: Build multi-stage production Verset runtime container image
+    cmds:
+      - |
+        VERSET_COMMIT_VAL="${VERSET_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo none)}"
+        docker build \
+          --build-arg "VERSET_VERSION=${VERSET_VERSION:-v0.1.0-rc1}" \
+          --build-arg "VERSET_COMMIT=${VERSET_COMMIT_VAL}" \
+          -t "${VERSET_IMAGE:-verset:v0.1-rc}" \
+          .
+
+  e2e-container:
+    desc: Run full containerized black-box lifecycle E2E suite
+    cmds:
+      - ./scripts/e2e-container.sh
 
   tidy:
     desc: Tidy Go module manifests

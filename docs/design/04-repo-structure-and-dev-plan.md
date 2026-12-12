@@ -26,7 +26,7 @@
 | **SSH 协议服务** | **`golang.org/x/crypto`** (`ssh`) | **`v0.61.0`** | **BSD-3-Clause** | 无 | 直接基于官方 `x/crypto/ssh` 承载 Git SSH 握手与 `git-upload-pack`/`git-receive-pack` 管道，避免引入 TUI 框架或多余重型包依赖。 |
 | **RepoMap 语法解析** | **Go 标准库 + 纯 Go `SymbolExtractor`** vs `malivvan/tree-sitter` / `gotreesitter` / `go-tree-sitter` | Go `1.26` 标准库（实测淘汰 `malivvan/tree-sitter v0.0.1`；参考 `go-tree-sitter v0.25.0`） | **BSD-3-Clause**（Go 标准库）+ **Apache-2.0**（自研）；`gotreesitter` 默认含 **GPL-3.0/MPL-2.0** | **纯 Go 无 CGO**（零新增三方依赖） | **M3 Wave 1 实测决策**：① 维持拒绝 `odvcencio/gotreesitter`（默认语法表包含 GPL-3.0 `caddy`/`disassembly`/`jq` 与 MPL-2.0 `nim`，违反 ADR-004）；② 实测拒绝 `github.com/malivvan/tree-sitter@v0.0.1`（其 `lib/ts.wasm` 仅编译 C/C++ 而完全缺失 Go/TS/Python/Rust，且含 `parser.go` nil panic、`NamedChildCount` bug 及 WASM 内存无释放泄漏）；③ **v0.1 最终选用**：Go 标准库 **`go/parser` + `go/ast`** 配合自研纯 Go 状态机结构化提取器（TS/JS、Python、Rust、SQL/MD/YAML/TOML/C/C++/Java），统一封装于可插拔 **`SymbolExtractor`** 接口之后；数据库仍保留规范枚举 `context_snapshots.index_kind = 'tree_sitter_repomap'`（无需迁移表结构，兼容后续演进接入 SCIP 或自研编译 WASM Tree-sitter）。 |
 | **验证适配与 Dagger** | **`dagger.io/dagger`** / CLI 适配 | **`v0.21.12`**（2026-11，Dagger 1.0 时代） | **Apache-2.0** | 无 | 在 v0.1 `internal/verify` 中，`SandboxProvider` 优先通过标准**受控子进程调用 `docker` / `podman` 或 `dagger` CLI**（不将重型 Dagger GraphQL/Engine 客户端强绑入轻量控制面基础镜像），保持无 Docker/Dagger 宿主仅用 `external_webhook` 时控制面依然极小；`dagger.io/dagger` SDK 保留为可选 `verify-worker` 或 Phase 2 扩展包。 |
-| **前端静态工作台** | **`@sveltejs/kit`** + **`tailwindcss`** + **`shiki`** + **`diff`** | `@sveltejs/kit` **`v3.5.2`**；`tailwindcss` **`v4.3.5`** | SvelteKit / Adapter-Static / Tailwind / Shiki 均 **MIT**；`diff` **BSD-3-Clause** | 编译期 Node 构建，运行时零 Node | 使用 `@sveltejs/adapter-static` 输出纯静态 SPA 资产至 `web/build/`，经 Go `//go:embed build/*` 编译打包进 `verset` 控制面静态二进制，运行时零 Node.js 内存与端口开销。 |
+| **前端静态工作台** | **`@sveltejs/kit`** + **`svelte`** + **`vite`** + **`tailwindcss`** + **`highlight.js`** + **`diff`** | `@sveltejs/kit` **`v2`**（`^2.70.4`）；`svelte` **`v5`**（`^5.57.1`）；`vite` **`v7`**（`^7.3.8`）；`tailwindcss` **`v3`**（`^3.4.19`）；`highlight.js` **`v11`**（`^11.11.1`）；`diff` **`v9`**（`^9.0.0`） | SvelteKit / Adapter-Static / Svelte / Vite / Tailwind 均 **MIT**；`highlight.js` / `diff` 均 **BSD-3-Clause**（100% Permissive，零 MPL/CC-BY） | 编译期 Node 构建，运行时零 Node | 规避引入 `MPL-2.0` 的 `vite@8` / `@tailwindcss/vite` / `lightningcss` 及引入 `CC-BY-4.0` 的 `autoprefixer`（`caniuse-lite`），锁定纯 Permissive 工具链（`web/package-lock.json` 169 个包零违禁依赖）；使用 `@sveltejs/adapter-static` 输出纯静态 SPA 资产至 `web/build/`，经 Go `//go:embed all:build` 编译打包进 `verset` 控制面静态二进制，运行时零 Node.js 内存与端口开销。 |
 
 ### 1.2 供应链许可证自动门禁（ADR-004 刚性执行）
 * **Go 端**：CI 流水线强制执行 `go-licenses check ./... --disallowed_types=forbidden,restricted,reciprocal`（白名单仅允许 `Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unlicense`）。
@@ -61,30 +61,36 @@ verset/                                     # Verset 仓库根目录
 │   ├── api/                                # [规范包] chi v5 路由、/api/v1/* REST 控制器、Audit 中间件
 │   ├── verify/                             # [规范包] SandboxProvider 抽象 + rootless_container / dagger / external_webhook 适配
 │   └── hitl/                               # [规范包] Intent Plan Gate 流转、Review Decision 防自审逻辑、安全合入编排
-├── web/                                    # [规范包] SvelteKit 3 + Tailwind 4 前端工程与 Go embed 包装
-│   ├── embed.go                            # //go:embed build/* 对外暴露 fs.FS
+├── web/                                    # [规范包] SvelteKit 2 (Svelte 5) + Tailwind 3 + Vite 7 前端工程与 Go embed 包装
+│   ├── embed.go                            # //go:embed all:build 对外暴露 fs.FS 与 SPA Handler
+│   ├── scripts/audit-npm-licenses.mjs      # ADR-004 NPM 全依赖树 Permissive 门禁脚本
 │   ├── package.json
 │   └── src/
 ├── deploy/
-│   ├── compose.yaml                        # 单机一键体验（verset + 可选外置 Rootless Socket / Dagger 伴生）
-│   ├── systemd/verset.service              # 裸机部署 Systemd 单元模板
-│   └── verset.example.yaml                 # 配置文件样例
+│   ├── compose.yaml                        # 单机一键启动（verset + 命名卷 + 可选沙箱配置说明）
+│   ├── verset.env.example                  # 12 个规范 VERSET_* 环境变量与可选 VERSET_PPROF_ADDR 样例
+│   ├── verset.example.yaml                 # 结构化配置参考样例（逐项映射至 VERSET_* 环境变量）
+│   └── systemd/verset.service              # 裸机部署加固版 Systemd 单元模板
 ├── scripts/
-│   ├── license-audit.sh                    # ADR-004 Go + NPM 许可证红线检查脚本
-│   └── fetch-jj-binary.sh                  # 按目标架构拉取并校验 jj v0.48.0 SHA256
-├── Dockerfile                              # 多阶段构建（Node 静态编译 -> Go 静态控制面 -> 含 git+jj 运行时）
-├── Taskfile.yml                            # 统一 build / test / lint / license-check / e2e 任务入口
+│   ├── license-audit.sh                    # ADR-004 Go + NPM 双栈许可证红线检查脚本
+│   ├── fetch-jj-binary.sh                  # 按目标架构拉取并校验 jj v0.48.0 SHA256
+│   ├── generate-notices.sh                 # 确定性生成 Go + NPM + 外部 CLI THIRD_PARTY_NOTICES
+│   └── e2e-container.sh                    # 受限容器 5 轮双黄金路径 E2E 与负载/RSS 验收脚本
+├── .dockerignore                           # Docker 构建上下文排除清单
+├── Dockerfile                              # 三阶段构建（Node 22 静态编译 -> Go 1.26 静态控制面 -> trixie 运行时）
+├── Taskfile.yml                            # 统一 build / test / vet / license-check / notices / e2e-container 入口
+├── THIRD_PARTY_NOTICES                     # Apache-2.0 第三方依赖与运行期 CLI 工具许可证声明清单
 ├── go.mod                                  # module github.com/verset-dev/verset (go 1.26)
 └── LICENSE                                 # Apache-2.0
 ```
 
 ### 2.2 多阶段容器打包方案（`Dockerfile` 设计要点）
 由于 Go 控制面需要调用 `git` 与 `jj v0.48.0` 二进制完成服务端仓操作，容器采用清晰的三阶段构建：
-1. **Stage 1（`frontend-builder`，Node LTS）**：在 `web/` 中执行 `npm ci && npm run build`（`@sveltejs/adapter-static`），产出纯静态文件至 `web/build/`。
+1. **Stage 1（`frontend-builder`，`node:22-bookworm-slim`）**：在 `web/` 中执行 `npm ci --no-audit --no-fund --legacy-peer-deps && npm run build`（`@sveltejs/adapter-static`；`--legacy-peer-deps` 用于规避 npm 10 对 `web/package-lock.json` 中 `fdir`/`picomatch` 可选 `peerDependency` 的严格校验冲突），产出纯静态文件至 `web/build/`。
 2. **Stage 2（`go-builder`，`golang:1.26-bookworm`）**：挂载 Stage 1 产出的 `web/build/`，执行 **`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/verset ./cmd/verset`**，产出零 CGO 静态控制面二进制。
-3. **Stage 3（`runtime`，`debian:bookworm-slim`）**：
-   * **基础镜像选用 `debian:bookworm-slim` 而非 Alpine 的原因**：上游官方 `jj` 预编译二进制（GNU/glibc 发行包）以及部分构建工具在 glibc 环境下兼容性最稳，且 `debian:bookworm-slim` 基础镜像轻量，内置 `git`、`openssh-client`、`ca-certificates`、`tini` 与 SHA256 校验后的 `jj v0.48.0` 后，整体镜像仍高度精简。
-   * 以非 Root 用户 `verset`（UID `10001`）运行，声明挂载卷 `VOLUME ["/var/lib/verset"]` 并设置 `ENV VERSET_DATA_DIR=/var/lib/verset`，配置 `HEALTHCHECK` 探活 `/api/v1/healthz`。
+3. **Stage 3（`runtime`，`debian:trixie-slim`）**：
+   * **基础镜像选用 `debian:trixie-slim` 而非 `debian:bookworm-slim` 或 Alpine 的工程原因**：`internal/vcs/jjengine`（`ResolveBinaries`）启动时**强制校验系统 `git >= 2.42.0`**；而 `debian:bookworm-slim` 官方源仅内置 **`git 2.39.5`**，会导致启动校验直接失败。`debian:trixie-slim` 原生提供 **`git >= 2.47`**，同时保持 glibc 环境稳定性（兼容常规外部工具及经 `scripts/fetch-jj-binary.sh` SHA-256 校验安装的静态 `jj v0.48.0`），内置 `ca-certificates`、`curl`、`git`、`openssh-client` 与 `tini` 后镜像仍保持精简。
+   * **必须在 `VOLUME ["/var/lib/verset"]` 之前**创建非 Root 用户与组 `verset`（UID/GID `10001`）并授权 `/var/lib/verset`，设置 `ENV VERSET_DATA_DIR=/var/lib/verset`，通过 `tini` 启动 `verset serve`，并配置 `HEALTHCHECK` 探活 `http://127.0.0.1:8080/api/v1/healthz`。
 
 ### 2.3 核心环境变量与配置规范（`internal/config`）
 
@@ -102,6 +108,8 @@ verset/                                     # Verset 仓库根目录
 | `VERSET_VERIFY_EGRESS_POLICY` | `deny_all` | 本地适配器默认网络出站策略（`deny_all \| allowlist`） |
 | `VERSET_MIRROR_DEFAULT_INTERVAL` | `15m` | 上游 Mirror 默认同步轮询周期（支持 `0` 关闭定时仅手动/Webhook 触发） |
 | `VERSET_LOG_LEVEL` | `info` | 结构化 JSON 日志级别（`debug \| info \| warn \| error`） |
+
+> **可选诊断变量（`cmd/verset`）**：`VERSET_PPROF_ADDR`（默认空 = 完全关闭）支持按需开启只读 `net/http/pprof` 诊断端口；启用时服务端强制校验仅可绑定环回地址（`127.0.0.1:<port>`、`[::1]:<port>` 或 `localhost:<port>`），非环回地址（如 `0.0.0.0:6060`）将在启动阶段被直接拒绝。
 
 ---
 

@@ -1,0 +1,42 @@
+services:
+  verset:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: verset:v0.1-rc
+    container_name: verset
+    ports:
+      - "8080:8080"
+      - "2222:2222"
+    volumes:
+      - verset_data:/var/lib/verset
+      # Optional: uncomment to enable rootless_container or dagger verification runners:
+      # - /var/run/docker.sock:/var/run/docker.sock
+      # - /usr/local/bin/dagger:/usr/local/bin/dagger:ro
+    environment:
+      VERSET_DATA_DIR: /var/lib/verset
+      VERSET_HTTP_ADDR: :8080
+      VERSET_SSH_ADDR: :2222
+      VERSET_BASE_URL: http://localhost:8080
+      VERSET_JJ_BIN: jj
+      VERSET_GIT_BIN: git
+      VERSET_SQLITE_BUSY_TIMEOUT_MS: "5000"
+      VERSET_REPOMAP_MAX_TOKENS: "1500"
+      VERSET_VERIFY_RUNNER: external_webhook
+      VERSET_VERIFY_EGRESS_POLICY: deny_all
+      VERSET_MIRROR_DEFAULT_INTERVAL: 15m
+      VERSET_LOG_LEVEL: info
+      # Optional loopback-only pprof diagnostics (disabled when unset):
+      # VERSET_PPROF_ADDR: 127.0.0.1:6060
+    mem_limit: 1536m
+    cpus: 2.0
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  verset_data:

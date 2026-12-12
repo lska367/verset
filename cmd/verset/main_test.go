@@ -2298,3 +2298,87 @@ func TestM4_FullStackRESTHITLMCPVerifyMergeE2E(t *testing.T) {
 		t.Errorf("expected control.sock removed on shutdown, got err=%v", err)
 	}
 }
+
+func TestPprofServer_DefaultDisabledAndLoopbackOnly(t *testing.T) {
+	// 1. Default unset VERSET_PPROF_ADDR keeps pprof completely disabled.
+	addr, err := parsePprofListenAddr("")
+	if err != nil || addr != "" {
+		t.Fatalf("expected empty pprof addr to disable cleanly, got addr=%q err=%v", addr, err)
+	}
+
+	// 2. Non-loopback or malformed addresses must be rejected before starting server.
+	for _, bad := range []string{"0.0.0.0:6060", ":6060", "[::]:6060", "192.168.1.50:6060", "example.com:6060", "not-host-port"} {
+		if _, err := parsePprofListenAddr(bad); err == nil {
+			t.Errorf("expected parsePprofListenAddr(%q) to fail, got nil", bad)
+		}
+		t.Setenv("VERSET_PPROF_ADDR", bad)
+		var outBuf, errBuf bytes.Buffer
+		if runErr := runServe(context.Background(), nil, &outBuf, &errBuf); runErr == nil {
+			t.Errorf("expected runServe to reject VERSET_PPROF_ADDR=%q, got nil", bad)
+		}
+	}
+
+	// 3. Valid loopback addresses pass validation and serve isolated pprof endpoints cleanly.
+	for _, okAddr := range []string{"127.0.0.1:0", "localhost:6060", "[::1]:6060"} {
+		if parsed, err := parsePprofListenAddr(okAddr); err != nil || parsed != okAddr {
+			t.Fatalf("parsePprofListenAddr(%q) = (%q, %v), want (%q, nil)", okAddr, parsed, err, okAddr)
+		}
+	}
+
+	t.Setenv("VERSET_PPROF_ADDR", "")
+	dataDir := filepath.Join(t.TempDir(), "pprof-data")
+	t.Setenv("VERSET_DATA_DIR", dataDir)
+	t.Setenv("VERSET_HTTP_ADDR", "127.0.0.1:0")
+	t.Setenv("VERSET_SSH_ADDR", "127.0.0.1:0")
+	t.Setenv("VERSET_LOG_LEVEL", "info")
+	t.Setenv("VERSET_PPROF_ADDR", "127.0.0.1:0")
+
+	serveCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var serveOut, serveErr safeBuffer
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runServe(serveCtx, nil, &serveOut, &serveErr)
+	}()
+
+	var pprofAddr string
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, line := range strings.Split(serveOut.String(), "\n") {
+			if strings.Contains(line, "verset server listening") {
+				var rec struct {
+					PprofAddr string `json:"pprof_addr"`
+				}
+				if json.Unmarshal([]byte(line), &rec) == nil && rec.PprofAddr != "" && rec.PprofAddr != "disabled" {
+					pprofAddr = rec.PprofAddr
+				}
+			}
+		}
+		if pprofAddr != "" {
+			break
+		}
+		select {
+		case err := <-errCh:
+			t.Fatalf("runServe exited prematurely: %v (stderr=%s)", err, serveErr.String())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if pprofAddr == "" {
+		t.Fatalf("timed out waiting for pprof_addr in server logs:\n%s", serveOut.String())
+	}
+
+	resp, err := http.Get("http://" + pprofAddr + "/debug/pprof/goroutine?debug=1")
+	if err != nil {
+		t.Fatalf("GET /debug/pprof/goroutine: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "goroutine profile:") {
+		t.Fatalf("unexpected pprof response (%d): %s", resp.StatusCode, string(body))
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("runServe graceful shutdown error: %v", err)
+	}
+}

@@ -1,0 +1,41 @@
+# Verset v0.1 Configuration Reference (YAML -> Canonical VERSET_* Env Mapping)
+#
+# NOTE: In v0.1, the Verset runtime loads configuration exclusively from VERSET_*
+# environment variables (see deploy/verset.env.example). Use this YAML file as a
+# structured reference documenting every supported setting and its default.
+
+storage:
+  # VERSET_DATA_DIR (default: /var/lib/verset)
+  data_dir: /var/lib/verset
+  # VERSET_SQLITE_BUSY_TIMEOUT_MS (default: 5000, min: 100)
+  sqlite_busy_timeout_ms: 5000
+
+server:
+  # VERSET_HTTP_ADDR (default: :8080)
+  http_addr: ":8080"
+  # VERSET_SSH_ADDR (default: :2222)
+  ssh_addr: ":2222"
+  # VERSET_BASE_URL (default: http://localhost:8080)
+  base_url: http://localhost:8080
+  # VERSET_LOG_LEVEL (default: info; one of debug | info | warn | error)
+  log_level: info
+  # VERSET_PPROF_ADDR (optional; default empty = disabled; loopback hosts only)
+  pprof_addr: ""
+
+vcs:
+  # VERSET_JJ_BIN (default: jj; requires >= 0.48.0)
+  jj_bin: jj
+  # VERSET_GIT_BIN (default: git; requires >= 2.42.0)
+  git_bin: git
+  # VERSET_MIRROR_DEFAULT_INTERVAL (default: 15m; "0" disables periodic mirror polling)
+  mirror_default_interval: 15m
+
+context:
+  # VERSET_REPOMAP_MAX_TOKENS (default: 1500; clamped to [256, 2048])
+  repomap_max_tokens: 1500
+
+verification:
+  # VERSET_VERIFY_RUNNER (default: external_webhook; one of rootless_container | dagger | external_webhook)
+  runner: external_webhook
+  # VERSET_VERIFY_EGRESS_POLICY (default: deny_all; one of deny_all | allowlist)
+  egress_policy: deny_all

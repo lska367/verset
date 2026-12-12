@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -54,6 +56,11 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+
+	pprofAddr, err := parsePprofListenAddr(os.Getenv("VERSET_PPROF_ADDR"))
+	if err != nil {
+		return err
 	}
 
 	cfg, store, err := openAndMigrateStore(ctx)
@@ -207,6 +214,26 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
 	}
 
+	var (
+		pprofSrv   *http.Server
+		pprofLn    net.Listener
+		pprofErrCh chan error
+	)
+	if pprofAddr != "" {
+		pprofSrv, pprofLn, err = newPprofServer(pprofAddr)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("start pprof server on %s: %w", pprofAddr, err)
+		}
+		pprofErrCh = make(chan error, 1)
+		go func() {
+			if sErr := pprofSrv.Serve(pprofLn); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+				pprofErrCh <- sErr
+			}
+			close(pprofErrCh)
+		}()
+	}
+
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           srv.routes(),
@@ -219,9 +246,14 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		if sshSrv != nil {
 			sshListenAddr = sshSrv.Addr()
 		}
+		pprofListenAddr := "disabled"
+		if pprofLn != nil {
+			pprofListenAddr = pprofLn.Addr().String()
+		}
 		logger.Info("verset server listening",
 			"http_addr", ln.Addr().String(),
 			"ssh_addr", sshListenAddr,
+			"pprof_addr", pprofListenAddr,
 			"hook_sock", hookSrv.SocketPath(),
 			"data_dir", cfg.DataDir,
 			"git_version", engine.GitVersion(),
@@ -242,13 +274,21 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		logger.Info("shutting down verset server")
 	}
 
-	// Ordered graceful shutdown: HTTP -> SSH -> Mirror Scheduler -> Verification Orchestrator -> Hook Server -> SQLite Store.
+	// Ordered graceful shutdown: pprof -> HTTP -> SSH -> Mirror Scheduler -> Verification Orchestrator -> Hook Server -> SQLite Store.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var shutdownErrs []error
 	if serveErr != nil {
 		shutdownErrs = append(shutdownErrs, serveErr)
+	}
+	if pprofSrv != nil {
+		if err := pprofSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			shutdownErrs = append(shutdownErrs, fmt.Errorf("pprof shutdown: %w", err))
+		}
+		if err := <-pprofErrCh; err != nil {
+			shutdownErrs = append(shutdownErrs, fmt.Errorf("pprof serve: %w", err))
+		}
 	}
 	if err := httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("http shutdown: %w", err))
@@ -291,6 +331,45 @@ func (s *server) routes() http.Handler {
 		r.NotFound(s.webHandler.ServeHTTP)
 	}
 	return r
+}
+
+func parsePprofListenAddr(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	host, portStr, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid VERSET_PPROF_ADDR %q (must be loopback host:port): %w", trimmed, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 0 || port > 65535 {
+		return "", fmt.Errorf("invalid VERSET_PPROF_ADDR port %q", portStr)
+	}
+	ip := net.ParseIP(host)
+	if (ip == nil || !ip.IsLoopback()) && !strings.EqualFold(host, "localhost") {
+		return "", fmt.Errorf("VERSET_PPROF_ADDR %q must bind to a loopback host (e.g. 127.0.0.1:6060 or [::1]:6060)", trimmed)
+	}
+	return trimmed, nil
+}
+
+func newPprofServer(addr string) (*http.Server, net.Listener, error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &http.Server{
+		Addr:              ln.Addr().String(),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}, ln, nil
 }
 
 func newLogger(level string, w io.Writer) *slog.Logger {

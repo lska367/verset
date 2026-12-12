@@ -1,0 +1,15 @@
+.git
+.gitignore
+bin/
+web/node_modules/
+web/build/
+web/.svelte-kit/
+*.db
+*.db-wal
+*.db-shm
+docs/
+THIRD_PARTY_NOTICES
+deploy/
+.env
+.verset-tmp/
+coverage.out
