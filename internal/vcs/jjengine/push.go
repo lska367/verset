@@ -563,7 +563,7 @@ func (s *Service) CommitPushLease(ctx context.Context, lease *PushLease, updates
 	if lease == nil {
 		return nil, fmt.Errorf("%w: nil push lease", domain.ErrInvalidInput)
 	}
-	if _, ok := s.locks.lookupPushLease(lease.PushTxID); !ok {
+	if !s.locks.disarmPushLeaseWatchdog(lease.PushTxID) {
 		return nil, ErrPushLeaseNotFound
 	}
 	defer s.locks.releasePushLease(lease.PushTxID)

@@ -1404,3 +1404,169 @@ func TestConcurrentMixedWrites_20Goroutines_100Ops(t *testing.T) {
 		t.Fatalf("expected jj/ to contain only .jj after stress test, got %v", jjEntries)
 	}
 }
+
+type gatedCommitStore struct {
+	domain.Store
+	gateEnabled   atomic.Bool
+	enteredOnce   sync.Once
+	enteredTx     chan struct{}
+	allowTxFinish chan struct{}
+}
+
+func (g *gatedCommitStore) WithTx(ctx context.Context, fn func(tx domain.Store) error) error {
+	if g.gateEnabled.Load() {
+		g.enteredOnce.Do(func() { close(g.enteredTx) })
+		select {
+		case <-g.allowTxFinish:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return g.Store.WithTx(ctx, fn)
+}
+
+func TestCommitPushLease_DisarmsWatchdogAndPreventsLockStealing(t *testing.T) {
+	h := newTestHarness(t)
+	intent := h.createApprovedIntent("watchdog hardening")
+	claims := h.newAgentClaims(&intent.ID, []string{"src/**"}, domain.TaintClean)
+
+	work := cloneWorkDir(t, h.bareGitDir())
+	writeWorkFile(t, work, "README.md", "base\n")
+	runGitLocal(t, work, "add", ".")
+	runGitLocal(t, work, "commit", "-m", "base commit")
+	if _, err := h.simulateDirectPush(work, "HEAD:refs/heads/main", "refs/heads/main", jjengine.ZeroOID, nil, nil); err != nil {
+		t.Fatalf("seed main failed: %v", err)
+	}
+	baseSHA := runGitLocal(t, work, "rev-parse", "HEAD")
+
+	const leaseTTL = 150 * time.Millisecond
+	gated := &gatedCommitStore{
+		Store:         h.store,
+		enteredTx:     make(chan struct{}),
+		allowTxFinish: make(chan struct{}),
+	}
+	shortEng, err := jjengine.NewEngine(h.ctx, h.cfg, gated, jjengine.WithLeaseTTL(leaseTTL))
+	if err != nil {
+		t.Fatalf("NewEngine with short lease TTL: %v", err)
+	}
+
+	// 1. Verify an abandoned BeginPushLease is still auto-released when leaseTTL expires.
+	abandoned, err := shortEng.BeginPushLease(h.ctx, jjengine.PushLeaseRequest{
+		RepoID:          h.repo.ID,
+		OperatorID:      h.user.ID,
+		AgentIdentityID: &h.agent.ID,
+		TokenClaims:     claims,
+	})
+	if err != nil {
+		t.Fatalf("BeginPushLease (abandoned): %v", err)
+	}
+	if shortEng.ActivePushLeaseCount() != 1 {
+		t.Fatalf("expected 1 active lease, got %d", shortEng.ActivePushLeaseCount())
+	}
+	time.Sleep(leaseTTL + 80*time.Millisecond)
+	if shortEng.ActivePushLeaseCount() != 0 {
+		t.Fatalf("expected watchdog to release expired abandoned lease, got %d", shortEng.ActivePushLeaseCount())
+	}
+	if _, err := shortEng.CommitPushLease(h.ctx, abandoned, []jjengine.RefUpdate{{
+		OldOID: jjengine.ZeroOID, NewOID: baseSHA, RefName: "refs/heads/feat/expired",
+	}}); !errors.Is(err, jjengine.ErrPushLeaseNotFound) {
+		t.Fatalf("expected ErrPushLeaseNotFound on expired lease, got %v", err)
+	}
+
+	// 2. Verify CommitPushLease disarms watchdog and retains exclusive write lock past leaseTTL.
+	runGitLocal(t, work, "checkout", "-b", "feat/slow-commit", baseSHA)
+	writeWorkFile(t, work, "src/slow.go", "package src\nconst Slow = 1\n")
+	runGitLocal(t, work, "add", ".")
+	runGitLocal(t, work, "commit", "-m", "feat: slow commit exceeding lease ttl")
+	newOID := runGitLocal(t, work, "rev-parse", "HEAD")
+
+	pushCmd := exec.Command("git", "-C", work, "push", "origin", "HEAD:refs/heads/feat/slow-commit")
+	pushCmd.Env = append(os.Environ(), "VERSET_HOOK_BIN=/bin/true", "GIT_TERMINAL_PROMPT=0")
+	if out, pErr := pushCmd.CombinedOutput(); pErr != nil {
+		t.Fatalf("git push failed: %v\n%s", pErr, string(out))
+	}
+
+	activeLease, err := shortEng.BeginPushLease(h.ctx, jjengine.PushLeaseRequest{
+		RepoID:          h.repo.ID,
+		OperatorID:      h.user.ID,
+		AgentIdentityID: &h.agent.ID,
+		TokenClaims:     claims,
+	})
+	if err != nil {
+		t.Fatalf("BeginPushLease (slow commit): %v", err)
+	}
+	updates := []jjengine.RefUpdate{{
+		OldOID:  jjengine.ZeroOID,
+		NewOID:  newOID,
+		RefName: "refs/heads/feat/slow-commit",
+	}}
+	if err := shortEng.ValidatePushObjects(h.ctx, activeLease, updates); err != nil {
+		_ = shortEng.AbortPushLease(h.ctx, activeLease.PushTxID)
+		t.Fatalf("ValidatePushObjects failed: %v", err)
+	}
+
+	gated.gateEnabled.Store(true)
+	type commitOutcome struct {
+		res *jjengine.ImportResult
+		err error
+	}
+	commitDone := make(chan commitOutcome, 1)
+	go func() {
+		res, cErr := shortEng.CommitPushLease(h.ctx, activeLease, updates)
+		commitDone <- commitOutcome{res: res, err: cErr}
+	}()
+
+	select {
+	case <-gated.enteredTx:
+	case <-time.After(5 * time.Second):
+		close(gated.allowTxFinish)
+		t.Fatal("timed out waiting for CommitPushLease to enter WithTx")
+	}
+
+	// Sleep well past leaseTTL (150ms) while CommitPushLease is still holding the lock in flight.
+	time.Sleep(leaseTTL + 80*time.Millisecond)
+	if shortEng.ActivePushLeaseCount() != 1 {
+		close(gated.allowTxFinish)
+		t.Fatalf("expected commit lease to remain active past leaseTTL, got %d", shortEng.ActivePushLeaseCount())
+	}
+
+	contenderCtx, cancelContender := context.WithTimeout(h.ctx, 40*time.Millisecond)
+	defer cancelContender()
+	if stolenLease, stealErr := shortEng.BeginPushLease(contenderCtx, jjengine.PushLeaseRequest{
+		RepoID:     h.repo.ID,
+		OperatorID: h.user.ID,
+	}); !errors.Is(stealErr, jjengine.ErrLockTimeout) {
+		if stolenLease != nil {
+			_ = shortEng.AbortPushLease(h.ctx, stolenLease.PushTxID)
+		}
+		close(gated.allowTxFinish)
+		t.Fatalf("expected ErrLockTimeout when contending during CommitPushLease past leaseTTL, got lease=%v err=%v", stolenLease, stealErr)
+	}
+
+	// Let CommitPushLease finish and verify clean lock & lease release.
+	close(gated.allowTxFinish)
+	out := <-commitDone
+	if out.err != nil {
+		t.Fatalf("CommitPushLease failed: %v", out.err)
+	}
+	if len(out.res.Stacks) != 1 || len(out.res.Stacks[0].Changes) != 1 {
+		t.Fatalf("unexpected commit result: %+v", out.res)
+	}
+	if shortEng.ActivePushLeaseCount() != 0 {
+		t.Fatalf("expected 0 active leases after CommitPushLease returned, got %d", shortEng.ActivePushLeaseCount())
+	}
+
+	nextCtx, cancelNext := context.WithTimeout(h.ctx, time.Second)
+	defer cancelNext()
+	nextLease, err := shortEng.BeginPushLease(nextCtx, jjengine.PushLeaseRequest{
+		RepoID:     h.repo.ID,
+		OperatorID: h.user.ID,
+	})
+	if err != nil {
+		t.Fatalf("expected lock free immediately after CommitPushLease, got %v", err)
+	}
+	_ = shortEng.AbortPushLease(h.ctx, nextLease.PushTxID)
+	if shortEng.ActivePushLeaseCount() != 0 {
+		t.Fatalf("expected 0 leases after AbortPushLease, got %d", shortEng.ActivePushLeaseCount())
+	}
+}

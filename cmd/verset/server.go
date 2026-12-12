@@ -21,7 +21,9 @@ import (
 
 	"github.com/verset-dev/verset/internal/auth"
 	"github.com/verset-dev/verset/internal/config"
+	"github.com/verset-dev/verset/internal/context/repomap"
 	"github.com/verset-dev/verset/internal/domain"
+	vmcp "github.com/verset-dev/verset/internal/mcp"
 	"github.com/verset-dev/verset/internal/store/sqlite"
 	"github.com/verset-dev/verset/internal/vcs/gitgw"
 	"github.com/verset-dev/verset/internal/vcs/jjengine"
@@ -29,11 +31,12 @@ import (
 )
 
 type server struct {
-	cfg    *config.Config
-	store  *sqlite.Store
-	tokens *auth.TokenService
-	httpGW *gitgw.HTTPHandler
-	logger *slog.Logger
+	cfg        *config.Config
+	store      *sqlite.Store
+	tokens     *auth.TokenService
+	httpGW     *gitgw.HTTPHandler
+	mcpHandler http.Handler
+	logger     *slog.Logger
 }
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -59,8 +62,17 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 
 	logger := newLogger(cfg.LogLevel, stdout)
 
+	blobs, err := sqlite.NewBlobStore(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("init blob store: %w", err)
+	}
+	repomapSvc := repomap.NewService(cfg, store, blobs)
+
 	exePath, _ := os.Executable()
-	engine, err := jjengine.NewEngine(ctx, cfg, store, jjengine.WithHookBinary(exePath))
+	engine, err := jjengine.NewEngine(ctx, cfg, store,
+		jjengine.WithHookBinary(exePath),
+		jjengine.WithPostMutationHook(repomapSvc.RefreshAsync),
+	)
 	if err != nil {
 		return fmt.Errorf("init jjengine: %w", err)
 	}
@@ -83,6 +95,22 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}()
 
 	tokenSvc := auth.NewTokenServiceFromStore(store)
+	mcpSvc, err := vmcp.NewService(vmcp.Dependencies{
+		Config:  cfg,
+		Store:   store,
+		Blobs:   blobs,
+		Tokens:  tokenSvc,
+		Engine:  engine,
+		Context: newRepomapContextAdapter(repomapSvc),
+	})
+	if err != nil {
+		return fmt.Errorf("init mcp service: %w", err)
+	}
+	mcpHandler, err := vmcp.NewHTTPHandler(mcpSvc)
+	if err != nil {
+		return fmt.Errorf("init mcp http handler: %w", err)
+	}
+
 	gwDeps := gitgw.GatewayDeps{
 		Config: cfg,
 		Repos:  store,
@@ -129,11 +157,12 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}()
 
 	srv := &server{
-		cfg:    cfg,
-		store:  store,
-		tokens: tokenSvc,
-		httpGW: httpGW,
-		logger: logger,
+		cfg:        cfg,
+		store:      store,
+		tokens:     tokenSvc,
+		httpGW:     httpGW,
+		mcpHandler: mcpHandler,
+		logger:     logger,
 	}
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
@@ -209,6 +238,9 @@ func (s *server) routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Get("/api/v1/healthz", s.handleHealthz)
+	if s.mcpHandler != nil {
+		r.Handle("/mcp", s.mcpHandler)
+	}
 	if s.httpGW != nil {
 		s.httpGW.Mount(r)
 	}

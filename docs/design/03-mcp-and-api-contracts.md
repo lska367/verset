@@ -29,7 +29,7 @@
 | **HTTP 路由 & Glob** | `github.com/go-chi/chi/v5`（`v5.5.x`）/ `github.com/bmatcuk/doublestar/v4` | MIT | 轻量路由器承载 `/{owner}/{repo}.git/...`、`/api/v1/...` 与 `/mcp`；`doublestar` 提供 `**` 规范 Glob 白/黑名单匹配。 |
 | **OpenTelemetry GenAI** | `open-telemetry/semantic-conventions-genai`（Development Tier） | Apache-2.0 | 标准化 `gen_ai.operation.name`（`invoke_agent`/`chat`/`execute_tool`）、`gen_ai.usage.*`（注意 `input_tokens` 含 `cache_read`）与 `mcp.method.name`。 |
 | **Agent Trace RFC** | `agent-trace.dev` v0.1.0 RFC（JSON Schema draft 2020-12） | 开放规范 | 标准化文件与行级范围（`start_line`/`end_line`/`content_hash`）关联至 `conversations` 与 `contributor`（`human`/`ai`/`mixed`/`unknown`）。 |
-| **Tree-sitter 执行引擎** | `github.com/tetratelabs/wazero`（`v1.12.0`）+ 经审计 WASM 语法包 | Apache-2.0（`wazero`）/ MIT（语法包） | **纯 Go 无 CGO 静态编译（ADR-003）**；仅打包经审计的 MIT/Apache-2.0/BSD 语言 `.wasm`（规避默认含 GPL/MPL 语法包，严守 ADR-004）。 |
+| **RepoMap 语法解析引擎** | Go 标准库 `go/parser` + `go/ast` + 纯 Go `SymbolExtractor` | BSD-3-Clause（标准库）/ Apache-2.0（自研） | **纯 Go 无 CGO、零新增三方传染风险（ADR-003/ADR-004）**。经 M3 Wave 1 实测淘汰 `malivvan/tree-sitter@v0.0.1`（`ts.wasm` 仅编译 C/C++ 且缺 Go/TS/Python/Rust，伴随 nil panic 与 WASM 内存泄漏），并维持拒绝默认含 GPL-3.0/MPL-2.0 语法的 `gotreesitter`；保留 DB `context_snapshots.index_kind='tree_sitter_repomap'` 兼容后续演进。 |
 | **Dagger** | `dagger` CLI（`v0.21.12`）/ `dagger.io/dagger` | Apache-2.0 | v0.1 控制面通过受控 CLI 子进程调用 `dagger` 与 BuildKit 内容寻址缓存，避免把重型客户端强绑入 <512 MB 控制面基础镜像；Phase 2 可选扩展 SDK Worker。 |
 | **in-toto / UUIDv7** | `github.com/in-toto/in-toto-golang` / Go 1.26+ (`github.com/google/uuid` `v1.6.0`) | Apache-2.0 / BSD-3-Clause | `in-toto` 在 v0.1 仅预留 Bundle 结构挂载点，Phase 2 签发 DSSE/SLSA 证明；本地基线 `go1.26.0` 通过 `google/uuid` 提供 RFC 9562 `uuid.NewV7()`（兼容未来升级 Go 1.27+ 原生 `"uuid"`）。 |
 
@@ -126,7 +126,7 @@ type TokenClaims struct {
 
 | Scope 名称 | 允许操作范围 | 污点 (`taint_state != "clean"`) 时行为 |
 | :--- | :--- | :--- |
-| `read:repo` | 读取仓内 `AGENTS.md`、Tree-sitter Repo Map、词法检索、`ChangeStack`、Diff | **仅限当前 `repo_id`**；若涉及敏感/凭证文件继续受默认黑名单拦截 |
+| `read:repo` | 读取仓内 `AGENTS.md`、Repo Map、词法检索、`ChangeStack`、Diff | **仅限当前 `repo_id`**；若涉及敏感/凭证文件继续受默认黑名单拦截 |
 | `read:external_context` | 读取外部镜像 PR/Issue 文本（`external-context` 资源） | **触发污点标记**：读取瞬间将 Token 置为 `taint_state = "tainted"` |
 | `write:intent_plan` | 调用 `intent_propose_plan` 提交计划进入 HITL-1 审批 | 允许（必须经人类 HITL-1 审批后才能切换为 `plan_approved`） |
 | `write:changes` | 调用 `change_apply_patch` / `change_submit` 修改允许的 `path_globs` | 若 `IsTainted()`：禁止修改受保护配置/CI 路径，且默认挂起或强制标记 `tainted_origin=true`（见 1.6 节） |
@@ -148,7 +148,7 @@ type TokenClaims struct {
 | :--- | :--- | :--- | :--- | :--- |
 | **`session-context`** | `verset://session/context` | `application/json` | `trusted_local` | 固定 < 512 tokens；返回当前 Token 身份三元组、绑定仓、Intent、权限 Globs、预算余额与污点状态。 |
 | **`repo-agents-md`** | `verset://repo/{owner}/{repo}/agents-md{?subpath}` | `text/markdown` | `trusted_local`（若来自未审核外部镜像分支则降级为 `untrusted_external`） | 默认上限 `4,096` tokens；支持 `subpath` 读取 Monorepo 子目录就近 `AGENTS.md` 覆盖文件。 |
-| **`repo-map`** | `verset://repo/{owner}/{repo}/repomap{?focus_paths,max_tokens,ref}` | `application/json` | `trusted_local` | **默认 `1,500` tokens（对齐 `VERSET_REPOMAP_MAX_TOKENS`），硬上限 `2,048` tokens**；由 Tree-sitter + Personalized PageRank 压缩生成。 |
+| **`repo-map`** | `verset://repo/{owner}/{repo}/repomap{?focus_paths,max_tokens,ref}` | `application/json` | `trusted_local` | **默认 `1,500` tokens（对齐 `VERSET_REPOMAP_MAX_TOKENS`），硬上限 `2,048` tokens**；由 Pure-Go `SymbolExtractor` + Personalized PageRank 压缩生成。 |
 | **`intent-detail`** | `verset://repo/{owner}/{repo}/intent/{intent_id}` | `application/json` | 取决于创建来源（本地人工创建为 `trusted_local`；外部 Issue 同步且未人工核验为 `untrusted_external`） | 上限 `4,096` tokens；包含目标描述、验收标准、HITL-1 审批计划快照与允许 `path_globs`。 |
 | **`stack-detail`** | `verset://repo/{owner}/{repo}/stack/{stack_id}` | `application/json` | `trusted_local` | 上限 `4,096` tokens；包含 `ChangeStack` 有序节点、`jj_change_id`、父子关系、`conflict_state`、`review_state` 与最近 `VerificationBundle` 摘要。 |
 | **`change-diff`** | `verset://repo/{owner}/{repo}/change/{jj_change_id}/diff{?revision_id,max_tokens}` | `application/json` | `trusted_local`（外部未审 Fork 为 `untrusted_external`） | 默认 `4,096` tokens；超出时按文件变更行数摘要折叠并返回 `truncated: true` 与分文件拉取提示。 |
@@ -166,15 +166,15 @@ type TokenClaims struct {
 
 ---
 
-### 1.4 Tree-sitter Repo Map 与轻量词法检索设计 (`internal/context/repomap`)
+### 1.4 Pure-Go Repo Map 与轻量词法检索设计 (`internal/context/repomap`)
 
 为了在 **< 512 MB 空闲内存、单控制面二进制、零 SCIP/Zoekt 常驻集群** 的 v0.1 约束下解决“缺陷 6（暴力 `grep`/`glob` 烧穿 Token）”，`internal/context/repomap` 实现两项互补原语：
 
-1. **Tree-sitter 增量 Repo Map（`repo_map_get`）**：
-   - **解析引擎**：通过 `tetratelabs/wazero`（`v1.12.0`，Apache-2.0）加载**经许可证审计的 MIT/Apache-2.0/BSD 预编译 Tree-sitter WASM 语法包**（Go、TypeScript/JavaScript、Python、Rust、Java、SQL、YAML/Markdown 等核心语言），彻底规避含 GPL/MPL 默认语法表的解析器包，无需 CGO 即可交叉编译单二进制。
+1. **Pure-Go 增量 Repo Map（`repo_map_get`）**：
+   - **解析引擎与 M3 实证取舍**：在 M3 Wave 1 供应链与编译实测中，证实 `github.com/malivvan/tree-sitter@v0.0.1` 的预编译 `lib/ts.wasm` 仅包含 `C/C++` 语法而完全缺失 `Go/TypeScript/Python/Rust`，且存在 `parser.go` nil panic、`NamedChildCount` 错调及 WASM 线性内存无 `Free()` 泄漏等缺陷；同时继续拒绝默认内置 `GPL-3.0`（`caddy`/`disassembly`/`jq`）与 `MPL-2.0`（`nim`）语法表的 `github.com/odvcencio/gotreesitter` 以严守 ADR-004。因此 v0.1 落地为**可插拔 `SymbolExtractor` 接口**：Go 语言采用标准库 **`go/parser` + `go/ast` + `go/token`**，而 `TS/JS`、`Python`、`Rust` 与通用语言（`SQL/Markdown/YAML/TOML/C/C++/Java`）采用**纯 Go 状态机结构化提取器**（剥离注释、字符串与模板字面量，避免伪代码误提取），实现零 CGO、零新增三方依赖与零许可证传染风险。
    - **签名拓扑与排序算法**：借鉴 Aider Repo Map 架构，提取文件级导出符号（`package`、`class`、`struct`、`interface`、`func`/`method` 签名与跨文件引用标识符），构造文件—符号二分依赖图；当调用方传入 `focus_paths` 或 `symbol_hints` 时，作为个性化向量运行 **Personalized PageRank**，按排名自顶向下贪心填充符号树，直到达到 `max_tokens`。
    - **Token 预算硬控制**：默认 `max_tokens = 1500`（对齐 `VERSET_REPOMAP_MAX_TOKENS=1500`，处于 **1,024–2,048 tokens** 目标区间，v0.1 MCP 硬上限 `2,048`；输入 `< 256` 自动钳位至 `256`，`> 2048` 自动钳位至 `2048`）。估算器按字节与词元混合启发式（`ceil(utf8_bytes / 3.5)` 或代码 token 近似计数）执行确定性截断，绝不溢出上下文窗口。
-   - **快照缓存 (`context_snapshots`)**：以 `(repo_id, tree_sha, index_kind='tree_sitter_repomap')` 为唯一键将全量 AST/符号拓扑快照存入 `context_snapshots`（短摘要 `summary_inline` 内联 `<= 16 KB`，完整拓扑落盘 `snapshot_blob_sha256`）；同一 `tree_sha` 下不同 `focus_paths` / `max_tokens` 请求直接在内存对该快照执行毫秒级 Personalized PageRank 切片，零重复解析。
+   - **快照缓存 (`context_snapshots`)**：**保留数据库既有的 `index_kind = 'tree_sitter_repomap'` 规范枚举（无需改表迁移，兼容后续演进接入 SCIP 或自研编译 WASM Tree-sitter）**，以 `(repo_id, tree_sha, index_kind='tree_sitter_repomap')` 为唯一键将全量符号拓扑快照存入 `context_snapshots`（短摘要 `summary_inline` 内联 `<= 16 KB`，完整拓扑落盘 `snapshot_blob_sha256`）；同一 `tree_sha` 下不同 `focus_paths` / `max_tokens` 请求直接在内存对该快照执行毫秒级 Personalized PageRank 切片，零重复解析。
 2. **轻量词法检索（`code_search_lexical`）**：
    - **v0.1 实现机制**：不部署外部 Zoekt 集群；直接在受控只读树（`git grep --line-number -I` 针对目标 `tree_sha` 或临时导出工作区）与可选嵌入式 SQLite FTS5 Trigram 索引表之间协同执行，限定单次搜索壁钟超时 `2,000 ms`、单行截断 `240 chars`、最大命中行 `max_results <= 50`，并且严格对正则表达式启用 RE2 线性时间引擎（Go 标准库 `regexp`，天然免疫 ReDoS 回溯爆炸）。
    - **Token 预算控制**：默认 `max_output_tokens = 2048`（硬上限 `4096`），超出预算时按文件命中优先级截断并返回 `truncated: true` 与 `total_matches_estimate`。
@@ -321,7 +321,7 @@ type TokenClaims struct {
 ---
 
 #### Tool 3: `repo_map_get`
-- **用途**：获取经 Tree-sitter + Personalized PageRank 压缩后的仓库符号骨架图谱，严格控制在 `1k–2k` tokens 内。
+- **用途**：获取经 Pure-Go `SymbolExtractor`（AST/结构化提取）+ Personalized PageRank 压缩后的仓库符号骨架图谱，严格控制在 `1k–2k` tokens 内。
 - **入参 JSON Schema**：
 ```json
 {
@@ -351,7 +351,7 @@ type TokenClaims struct {
       "minimum": 256,
       "maximum": 2048,
       "default": 1500,
-      "description": "Tree-sitter Repo Map Token 预算上限，默认 1500（1k-2k 目标范围），硬上限 2048"
+      "description": "Repo Map Token 预算上限，默认 1500（1k-2k 目标范围），硬上限 2048"
     }
   }
 }
@@ -1414,6 +1414,6 @@ type SnapshotCapableProvider interface {
 
 | 对接模块 / 设计文档 | 精确契约绑定点 |
 | :--- | :--- |
-| **`internal/domain` & `internal/store/sqlite`**（`01-database-schema.md`） | 1. 共享领域枚举与结构定型于 `internal/domain`，接口主键使用 UUIDv7，时间使用 ISO-8601 UTC RFC3339。<br>2. `capability_tokens` 存储 `token_hash`、`token_kind`（`vsc_`/`vsp_`）、`operator_id`、`agent_identity_id`、`repo_id`、`intent_id`、`write_path_globs_json`、`deny_path_globs_json`、`taint_state` 及预算计数。<br>3. `context_snapshots`（`index_kind='tree_sitter_repomap'`）缓存 Repo Map 拓扑；`agent_runs`（`trajectory_blob_sha256` / `agent_trace_json`）、`verification_bundles`（`stdout_blob_sha256` / `artifacts_json` / `attestation_blob_sha256`）仅存结构化摘要并引用 `$VERSET_DATA_DIR/blobs/sha256/...`。<br>4. 全部策略拦截、污点触发、HITL-1 审批与 Review 批准均原子写入 `audit_events`，且 `review_decisions` 物理约束阻止 `reviewer_agent_id IS NOT NULL` 写入 `approved`。 |
+| **`internal/domain` & `internal/store/sqlite`**（`01-database-schema.md`） | 1. 共享领域枚举与结构定型于 `internal/domain`，接口主键使用 UUIDv7，时间使用 ISO-8601 UTC RFC3339。<br>2. `capability_tokens` 存储 `token_hash`、`token_kind`（`vsc_`/`vsp_`）、`operator_id`、`agent_identity_id`、`repo_id`、`intent_id`、`write_path_globs_json`、`deny_path_globs_json`、`taint_state` 及预算计数。<br>3. `context_snapshots`（保持规范枚举 `index_kind='tree_sitter_repomap'` 无需改表，由 v0.1 Pure-Go `SymbolExtractor` 生成）缓存 Repo Map 拓扑；`agent_runs`（`trajectory_blob_sha256` / `agent_trace_json`）、`verification_bundles`（`stdout_blob_sha256` / `artifacts_json` / `attestation_blob_sha256`）仅存结构化摘要并引用 `$VERSET_DATA_DIR/blobs/sha256/...`。<br>4. 全部策略拦截、污点触发、HITL-1 审批与 Review 批准均原子写入 `audit_events`，且 `review_decisions` 物理约束阻止 `reviewer_agent_id IS NOT NULL` 写入 `approved`。 |
 | **`internal/vcs/jjengine` & `gitgw` & `mirror`**（`02-vcs-and-jj-engine.md`） | 1. MCP `change_apply_patch` 与 REST `merge` 必须经仓库级串行写互斥锁调用 `jjengine` 执行变更、级联 Rebase 与 `jj git export`。<br>2. 外部 Git Push `pre-receive` 复用 `internal/auth` 的 `vsc_` Token 校验与 `path_globs` 检查。<br>3. `mirror` 拉取的外部 PR/Issue 上下文通过 `trust_tier = "untrusted_external"` 接入零信任污点网关。 |
-| **`cmd/verset` & `internal/config` & `web/`**（`00-adr-and-v0.1-scope.md` & `04-repo-structure-and-dev-plan.md`） | 1. `chi/v5` 单一 HTTP 路由器统一承载 `web/`（`//go:embed`）、`/mcp`、`/api/v1/...`（含 `/api/v1/healthz`）与 `/{owner}/{repo}.git/...`。<br>2. `VERSET_REPOMAP_MAX_TOKENS`（默认 `1500`）、`VERSET_VERIFY_RUNNER`、`VERSET_VERIFY_EGRESS_POLICY` 由 `internal/config` 注入 `repomap` 与 `verify`。<br>3. 全栈依赖严格遵守 Apache-2.0 / MIT / BSD 合规白名单（`go-sdk v1.9.1`、`chi/v5`、`wazero v1.12.0`、`doublestar`、`google/uuid`、`dagger` CLI、`in-toto-golang`）。 |
+| **`cmd/verset` & `internal/config` & `web/`**（`00-adr-and-v0.1-scope.md` & `04-repo-structure-and-dev-plan.md`） | 1. `chi/v5` 单一 HTTP 路由器统一承载 `web/`（`//go:embed`）、`/mcp`、`/api/v1/...`（含 `/api/v1/healthz`）与 `/{owner}/{repo}.git/...`。<br>2. `VERSET_REPOMAP_MAX_TOKENS`（默认 `1500`）、`VERSET_VERIFY_RUNNER`、`VERSET_VERIFY_EGRESS_POLICY` 由 `internal/config` 注入 `repomap` 与 `verify`。<br>3. 全栈依赖严格遵守 Apache-2.0 / MIT / BSD 合规白名单（`go-sdk v1.9.1`、`chi/v5`、Go 标准库 `go/parser`+`go/ast`、`doublestar`、`google/uuid`、`dagger` CLI、`in-toto-golang`）。 |

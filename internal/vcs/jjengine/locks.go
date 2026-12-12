@@ -19,11 +19,12 @@ type repoSlot struct {
 }
 
 type activePushLease struct {
-	lease     *PushLease
-	lock      *RepoLockHandle
-	timer     *time.Timer
-	released  bool
-	mu        sync.Mutex
+	lease    *PushLease
+	lock     *RepoLockHandle
+	timer    *time.Timer
+	disarmed bool
+	released bool
+	mu       sync.Mutex
 }
 
 // RepoLockManager coordinates per-repository two-level write serialization
@@ -162,20 +163,84 @@ func (m *RepoLockManager) registerPushLease(lease *PushLease, lock *RepoLockHand
 		lease: lease,
 		lock:  lock,
 	}
-	entry.timer = time.AfterFunc(m.leaseTTL, func() {
-		m.releasePushLease(lease.PushTxID)
-	})
 
 	m.mu.Lock()
+	entry.mu.Lock()
 	m.leases[lease.PushTxID] = entry
+	entry.timer = time.AfterFunc(m.leaseTTL, func() {
+		m.expirePushLease(lease.PushTxID)
+	})
+	entry.mu.Unlock()
 	m.mu.Unlock()
 }
 
 func (m *RepoLockManager) lookupPushLease(pushTxID string) (*activePushLease, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	entry, ok := m.leases[pushTxID]
-	return entry, ok
+	if !ok {
+		m.mu.Unlock()
+		return nil, false
+	}
+	entry.mu.Lock()
+	m.mu.Unlock()
+	defer entry.mu.Unlock()
+	if entry.released {
+		return nil, false
+	}
+	return entry, true
+}
+
+// disarmPushLeaseWatchdog atomically stops the lease TTL watchdog timer once CommitPushLease
+// enters the commit critical section. From this point on, CommitPushLease's deferred
+// releasePushLease owns unlocking the repository write lock.
+func (m *RepoLockManager) disarmPushLeaseWatchdog(pushTxID string) bool {
+	m.mu.Lock()
+	entry, ok := m.leases[pushTxID]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	entry.mu.Lock()
+	m.mu.Unlock()
+	defer entry.mu.Unlock()
+	if entry.released {
+		return false
+	}
+	entry.disarmed = true
+	if entry.timer != nil {
+		entry.timer.Stop()
+		entry.timer = nil
+	}
+	return true
+}
+
+func (m *RepoLockManager) expirePushLease(pushTxID string) bool {
+	m.mu.Lock()
+	entry, ok := m.leases[pushTxID]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	entry.mu.Lock()
+	if entry.released || entry.disarmed {
+		entry.mu.Unlock()
+		m.mu.Unlock()
+		return false
+	}
+	entry.released = true
+	delete(m.leases, pushTxID)
+	if entry.timer != nil {
+		entry.timer.Stop()
+		entry.timer = nil
+	}
+	lock := entry.lock
+	entry.mu.Unlock()
+	m.mu.Unlock()
+
+	if lock != nil {
+		lock.Unlock()
+	}
+	return true
 }
 
 func (m *RepoLockManager) releasePushLease(pushTxID string) bool {
@@ -190,16 +255,20 @@ func (m *RepoLockManager) releasePushLease(pushTxID string) bool {
 	}
 
 	entry.mu.Lock()
-	defer entry.mu.Unlock()
 	if entry.released {
+		entry.mu.Unlock()
 		return false
 	}
 	entry.released = true
 	if entry.timer != nil {
 		entry.timer.Stop()
+		entry.timer = nil
 	}
-	if entry.lock != nil {
-		entry.lock.Unlock()
+	lock := entry.lock
+	entry.mu.Unlock()
+
+	if lock != nil {
+		lock.Unlock()
 	}
 	return true
 }

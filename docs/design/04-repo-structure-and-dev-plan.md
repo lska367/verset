@@ -24,7 +24,7 @@
 | **官方 MCP SDK** | **`github.com/modelcontextprotocol/go-sdk`** | **`v1.9.1`**（2026-12 发布） | **Apache-2.0**（新代码）/ **MIT**（历史过渡部分） | 无 | 原生实现 **`mcp.StreamableHTTPHandler`**（含面向 `2026-07-28` 规范的 `Stateless` 会话模式），完美支撑 `/mcp` 端点与 `vsc_` 鉴权中间件包装。 |
 | **HTTP 路由** | **`github.com/go-chi/chi/v5`** vs 标准库 `ServeMux` | **`v5.5.x`** (`chi/v5`) | **MIT** | 无 | **选用 `chi/v5`**：100% 兼容标准 `net/http`，轻量且零反射开销；在同时承载 `/{owner}/{repo}.git/...`（Smart HTTP）、`/api/v1/...`（REST）与 `/mcp`（Streamable HTTP）三条异构路径时，其子路由独立中间件栈（限流、审计、鉴权）比裸 `ServeMux` 更清晰易维护。 |
 | **SSH 协议服务** | **`golang.org/x/crypto`** (`ssh`) | **`v0.61.0`** | **BSD-3-Clause** | 无 | 直接基于官方 `x/crypto/ssh` 承载 Git SSH 握手与 `git-upload-pack`/`git-receive-pack` 管道，避免引入 TUI 框架或多余重型包依赖。 |
-| **Tree-sitter 解析** | **`wazero` + WASM Tree-sitter** vs `gotreesitter` vs `go-tree-sitter` | `wazero` **`v1.12.0`**；`go-tree-sitter` **`v0.25.0`** | `wazero` **Apache-2.0**；`malivvan/tree-sitter` **MIT**；`go-tree-sitter` **MIT** | `wazero` **纯 Go 无 CGO**；官方绑定需 CGO | **关键许可风险拦截**：纯 Go 转译方案 `odvcencio/gotreesitter` 虽核心为 MIT，但默认内置语法表包含 **GPL-3.0**（`caddy`/`disassembly`/`jq`）与 **MPL-2.0**（`nim`），若未加 `-tags gotreesitter_no_copyleft` 编译将直接违反 ADR-004。<br>**最终选型**：v0.1 采用 **`tetratelabs/wazero v1.12.0` + WASM Tree-sitter（`malivvan/tree-sitter` 思路）**，仅手工收录经审核的 **MIT/Apache-2.0/BSD** 语言语法 `.wasm`（Go/TS/JS/Python/Rust/Java/C/C++/YAML/Markdown），既保纯 Go 无 CGO 零泄露，又可将解析抽象在 `internal/context/repomap` 后方以便必要时切 CGO。 |
+| **RepoMap 语法解析** | **Go 标准库 + 纯 Go `SymbolExtractor`** vs `malivvan/tree-sitter` / `gotreesitter` / `go-tree-sitter` | Go `1.26` 标准库（实测淘汰 `malivvan/tree-sitter v0.0.1`；参考 `go-tree-sitter v0.25.0`） | **BSD-3-Clause**（Go 标准库）+ **Apache-2.0**（自研）；`gotreesitter` 默认含 **GPL-3.0/MPL-2.0** | **纯 Go 无 CGO**（零新增三方依赖） | **M3 Wave 1 实测决策**：① 维持拒绝 `odvcencio/gotreesitter`（默认语法表包含 GPL-3.0 `caddy`/`disassembly`/`jq` 与 MPL-2.0 `nim`，违反 ADR-004）；② 实测拒绝 `github.com/malivvan/tree-sitter@v0.0.1`（其 `lib/ts.wasm` 仅编译 C/C++ 而完全缺失 Go/TS/Python/Rust，且含 `parser.go` nil panic、`NamedChildCount` bug 及 WASM 内存无释放泄漏）；③ **v0.1 最终选用**：Go 标准库 **`go/parser` + `go/ast`** 配合自研纯 Go 状态机结构化提取器（TS/JS、Python、Rust、SQL/MD/YAML/TOML/C/C++/Java），统一封装于可插拔 **`SymbolExtractor`** 接口之后；数据库仍保留规范枚举 `context_snapshots.index_kind = 'tree_sitter_repomap'`（无需迁移表结构，兼容后续演进接入 SCIP 或自研编译 WASM Tree-sitter）。 |
 | **验证适配与 Dagger** | **`dagger.io/dagger`** / CLI 适配 | **`v0.21.12`**（2026-11，Dagger 1.0 时代） | **Apache-2.0** | 无 | 在 v0.1 `internal/verify` 中，`SandboxProvider` 优先通过标准**受控子进程调用 `docker` / `podman` 或 `dagger` CLI**（不将重型 Dagger GraphQL/Engine 客户端强绑入轻量控制面基础镜像），保持无 Docker/Dagger 宿主仅用 `external_webhook` 时控制面依然极小；`dagger.io/dagger` SDK 保留为可选 `verify-worker` 或 Phase 2 扩展包。 |
 | **前端静态工作台** | **`@sveltejs/kit`** + **`tailwindcss`** + **`shiki`** + **`diff`** | `@sveltejs/kit` **`v3.5.2`**；`tailwindcss` **`v4.3.5`** | SvelteKit / Adapter-Static / Tailwind / Shiki 均 **MIT**；`diff` **BSD-3-Clause** | 编译期 Node 构建，运行时零 Node | 使用 `@sveltejs/adapter-static` 输出纯静态 SPA 资产至 `web/build/`，经 Go `//go:embed build/*` 编译打包进 `verset` 控制面静态二进制，运行时零 Node.js 内存与端口开销。 |
 
@@ -56,7 +56,7 @@ verset/                                     # Verset 仓库根目录
 │   │   ├── jjengine/                       # [规范包] 仓库级写互斥锁 (Mutex+flock) + jj git init --git-repo / import / export
 │   │   └── mirror/                         # [规范包] 上游 GitHub/GitLab/Forgejo Mirror 拉取 (refs/mirrors/upstream/*)
 │   ├── context/
-│   │   └── repomap/                        # [规范包] Tree-sitter WASM 解析、Token 预算压缩 (1k-2k) 与 context_snapshots
+│   │   └── repomap/                        # [规范包] Pure-Go SymbolExtractor (go/ast+状态机)、Token 压缩 (1k-2k) 与 context_snapshots
 │   ├── mcp/                                # [规范包] Streamable HTTP /mcp 网关、Resources/Tools 注册与污点拦截器
 │   ├── api/                                # [规范包] chi v5 路由、/api/v1/* REST 控制器、Audit 中间件
 │   ├── verify/                             # [规范包] SandboxProvider 抽象 + rootless_container / dagger / external_webhook 适配
@@ -97,7 +97,7 @@ verset/                                     # Verset 仓库根目录
 | `VERSET_JJ_BIN` | `jj` | `jj` 可执行文件路径（启动时强制检查版本 `>= 0.48`） |
 | `VERSET_GIT_BIN` | `git` | `git` 可执行文件路径 |
 | `VERSET_SQLITE_BUSY_TIMEOUT_MS` | `5000` | SQLite WAL 写锁忙等待超时（毫秒） |
-| `VERSET_REPOMAP_MAX_TOKENS` | `1500` | Tree-sitter Repo Map 默认压缩 Token 上限（合法范围 `256–2048`，硬上限 `2048`） |
+| `VERSET_REPOMAP_MAX_TOKENS` | `1500` | Repo Map 默认压缩 Token 上限（合法范围 `256–2048`，硬上限 `2048`） |
 | `VERSET_VERIFY_RUNNER` | `external_webhook` | 默认验证器适配器：`rootless_container \| dagger \| external_webhook` |
 | `VERSET_VERIFY_EGRESS_POLICY` | `deny_all` | 本地适配器默认网络出站策略（`deny_all \| allowlist`） |
 | `VERSET_MIRROR_DEFAULT_INTERVAL` | `15m` | 上游 Mirror 默认同步轮询周期（支持 `0` 关闭定时仅手动/Webhook 触发） |
@@ -132,17 +132,17 @@ verset/                                     # Verset 仓库根目录
   1. 黄金路径 1（无 AI 介入路径）从 Mirror 拉取、标准 `git push` 到 `ChangeStack` 映射全部由集成测试自动跑通；
   2. 20 并发混合写回归测试连续运行 100 轮 **零数据不一致**。
 
-### M3：Tree-sitter RepoMap 上下文引擎与受控 `/mcp` 零信任网关
+### M3：Pure-Go RepoMap 上下文引擎与受控 `/mcp` 零信任网关
 * **涵盖范围**：`internal/context/repomap`、`internal/mcp`（接入 `modelcontextprotocol/go-sdk v1.9.1`）。
 * **前置依赖**：M1、M2。
 * **自动化测试策略**：
-  * **上下文预算与多语言测试**：使用 Go、TypeScript、Python、Rust 示例仓库夹具运行 `repomap`，验证输出严格控制在 `VERSET_REPOMAP_MAX_TOKENS`（如 `1500` tokens）以内，且无任何 CGO 依赖即可跨架构编译通过。
+  * **上下文预算与多语言提取测试**：使用 Go、TypeScript、Python、Rust、SQL 与含注释/字符串伪代码干扰项的示例仓库夹具运行 `repomap`（`go/parser` + 纯 Go `SymbolExtractor` 状态机），验证各语言精确提取且不误提取注释/字符串内容、输出严格控制在 `VERSET_REPOMAP_MAX_TOKENS`（如 `1500` tokens，区间 `256–2048`）以内，且无任何 CGO 与三方解析器依赖即可跨架构编译通过；验证命中 `context_snapshots`（`index_kind='tree_sitter_repomap'`）后零重复解析。
   * **MCP 协议契约测试**：使用 `go-sdk` 的 `mcp.StreamableClientTransport` 连接 `/mcp`，完整测试规范 Resources（`agents-md`、`repomap`、`intent/{id}`、`stack/{id}`）与 Tools（`intent_get`、`intent_propose_plan`、`repo_map_get`、`code_search_lexical`、`change_stack_get`、`change_apply_patch`/`change_submit`、`agent_run_report`、`verification_trigger`、`verification_get`）的 JSON Schema 校验与错误码。
   * **“致命三连”污点隔离对抗测试（安全红线）**：构造测试用例——Agent 会话先读取标有不可信外部来源的 Mirror PR 描述使会话转为 `tainted`，随后尝试调用工具跨库读取另一私有仓库或执行写操作，断言策略网关 **100% 拦截**并写入不可篡改 `audit_events`。
 * **量化验收门槛（Exit Criteria）**：
   1. 所有 `/mcp` 工具调用均可通过官方 MCP Go SDK 客户端自动化测试；
   2. 污点隔离与 `path_globs` 越权对抗测试 100% 拦截生效；
-  3. 仅依赖 `wazero` + 已审核 MIT/Apache-2.0 `.wasm` 语法包完成编译，许可证脚本零告警。
+  3. `internal/context/repomap` 仅依赖 Go 标准库与本仓内部包完成无 CGO 静态编译，数据库沿用 `context_snapshots.index_kind = 'tree_sitter_repomap'` 无需改表迁移，`scripts/license-audit.sh` 零违禁/零新增传染依赖告警。
 
 ### M4：REST API、HITL-1 Plan Gate、验证适配器与 SvelteKit 工作台
 * **涵盖范围**：`internal/api`、`internal/hitl`、`internal/verify`、`web/`。
