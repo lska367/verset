@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,23 +18,28 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/verset-dev/verset/internal/api"
 	"github.com/verset-dev/verset/internal/auth"
 	"github.com/verset-dev/verset/internal/config"
 	"github.com/verset-dev/verset/internal/context/repomap"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/verset-dev/verset/internal/hitl"
 	vmcp "github.com/verset-dev/verset/internal/mcp"
 	"github.com/verset-dev/verset/internal/store/sqlite"
 	"github.com/verset-dev/verset/internal/vcs/gitgw"
 	"github.com/verset-dev/verset/internal/vcs/jjengine"
 	"github.com/verset-dev/verset/internal/vcs/mirror"
+	"github.com/verset-dev/verset/internal/verify"
+	"github.com/verset-dev/verset/web"
 )
 
 type server struct {
 	cfg        *config.Config
 	store      *sqlite.Store
 	tokens     *auth.TokenService
-	httpGW     *gitgw.HTTPHandler
+	apiRouter  *api.Router
 	mcpHandler http.Handler
+	httpGW     *gitgw.HTTPHandler
+	webHandler http.Handler
 	logger     *slog.Logger
 }
 
@@ -95,13 +99,30 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}()
 
 	tokenSvc := auth.NewTokenServiceFromStore(store)
+	verifyOrch := verify.NewOrchestrator(cfg, store, blobs, engine, nil, verify.WithTokenService(tokenSvc))
+	defer func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = verifyOrch.Shutdown(drainCtx)
+	}()
+
+	hitlSvc, err := hitl.NewService(hitl.Dependencies{
+		Store:  store,
+		Auth:   tokenSvc,
+		Engine: engine,
+	})
+	if err != nil {
+		return fmt.Errorf("init hitl service: %w", err)
+	}
+
 	mcpSvc, err := vmcp.NewService(vmcp.Dependencies{
-		Config:  cfg,
-		Store:   store,
-		Blobs:   blobs,
-		Tokens:  tokenSvc,
-		Engine:  engine,
-		Context: newRepomapContextAdapter(repomapSvc),
+		Config:        cfg,
+		Store:         store,
+		Blobs:         blobs,
+		Tokens:        tokenSvc,
+		Engine:        engine,
+		Context:       newRepomapContextAdapter(repomapSvc),
+		Verifications: newVerifyTriggerAdapter(verifyOrch),
 	})
 	if err != nil {
 		return fmt.Errorf("init mcp service: %w", err)
@@ -109,6 +130,21 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	mcpHandler, err := vmcp.NewHTTPHandler(mcpSvc)
 	if err != nil {
 		return fmt.Errorf("init mcp http handler: %w", err)
+	}
+
+	syncer := mirror.NewSyncer(cfg, store, engine)
+	apiRouter, err := api.NewRouter(api.Dependencies{
+		Config: cfg,
+		Store:  store,
+		Blobs:  blobs,
+		Engine: engine,
+		Tokens: tokenSvc,
+		HITL:   hitlSvc,
+		Verify: verifyOrch,
+		Mirror: syncer,
+	})
+	if err != nil {
+		return fmt.Errorf("init rest api router: %w", err)
 	}
 
 	gwDeps := gitgw.GatewayDeps{
@@ -141,7 +177,6 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		}()
 	}
 
-	syncer := mirror.NewSyncer(cfg, store, engine)
 	scheduler := mirror.NewScheduler(cfg, store, syncer,
 		mirror.WithErrorHandler(func(repoID string, syncErr error) {
 			logger.Warn("background mirror sync failed", "repo_id", repoID, "error", syncErr)
@@ -160,8 +195,10 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		cfg:        cfg,
 		store:      store,
 		tokens:     tokenSvc,
-		httpGW:     httpGW,
+		apiRouter:  apiRouter,
 		mcpHandler: mcpHandler,
+		httpGW:     httpGW,
+		webHandler: web.Handler(),
 		logger:     logger,
 	}
 
@@ -205,7 +242,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		logger.Info("shutting down verset server")
 	}
 
-	// Ordered graceful shutdown: HTTP -> SSH -> Mirror Scheduler -> Hook Server -> SQLite Store.
+	// Ordered graceful shutdown: HTTP -> SSH -> Mirror Scheduler -> Verification Orchestrator -> Hook Server -> SQLite Store.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -227,6 +264,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err := scheduler.Stop(shutdownCtx); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("mirror scheduler shutdown: %w", err))
 	}
+	if err := verifyOrch.Shutdown(shutdownCtx); err != nil {
+		shutdownErrs = append(shutdownErrs, fmt.Errorf("verify orchestrator shutdown: %w", err))
+	}
 	if err := hookSrv.Close(); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("hook server shutdown: %w", err))
 	}
@@ -237,51 +277,20 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 func (s *server) routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
-	r.Get("/api/v1/healthz", s.handleHealthz)
+	if s.apiRouter != nil {
+		s.apiRouter.Mount(r)
+	}
 	if s.mcpHandler != nil {
 		r.Handle("/mcp", s.mcpHandler)
 	}
 	if s.httpGW != nil {
 		s.httpGW.Mount(r)
 	}
+	if s.webHandler != nil {
+		r.Handle("/*", s.webHandler)
+		r.NotFound(s.webHandler.ServeHTTP)
+	}
 	return r
-}
-
-func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if err := s.store.Ping(ctx); err != nil {
-		s.logger.Error("healthz ping failed", "error", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"status":  "degraded",
-			"service": "verset",
-			"error":   "database unavailable",
-		})
-		return
-	}
-	ver, err := s.store.SchemaVersion(ctx)
-	if err != nil {
-		s.logger.Error("healthz schema version failed", "error", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"status":  "degraded",
-			"service": "verset",
-			"error":   "schema version unavailable",
-		})
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":         "ok",
-		"service":        "verset",
-		"schema_version": ver,
-		"sqlite_wal":     "ok",
-		"timestamp":      domain.NowUTC(),
-	})
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func newLogger(level string, w io.Writer) *slog.Logger {

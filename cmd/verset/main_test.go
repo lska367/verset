@@ -23,12 +23,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/verset-dev/verset/internal/api"
 	"github.com/verset-dev/verset/internal/auth"
 	"github.com/verset-dev/verset/internal/config"
 	"github.com/verset-dev/verset/internal/domain"
+	"github.com/verset-dev/verset/internal/hitl"
 	vmcp "github.com/verset-dev/verset/internal/mcp"
 	"github.com/verset-dev/verset/internal/store/sqlite"
 	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/verset-dev/verset/internal/verify"
+	"github.com/verset-dev/verset/web"
 )
 
 func setupTestEnv(t *testing.T) (*config.Config, *sqlite.Store, *auth.TokenService) {
@@ -50,12 +54,43 @@ func setupTestEnv(t *testing.T) (*config.Config, *sqlite.Store, *auth.TokenServi
 }
 
 func TestHealthzEndpoint(t *testing.T) {
+	ctx := context.Background()
 	cfg, store, tokenSvc := setupTestEnv(t)
+	blobs, err := sqlite.NewBlobStore(cfg.DataDir)
+	if err != nil {
+		t.Fatalf("NewBlobStore: %v", err)
+	}
+	engine, err := jjengine.NewEngine(ctx, cfg, store)
+	if err != nil {
+		t.Fatalf("jjengine.NewEngine: %v", err)
+	}
+	hitlSvc, err := hitl.NewService(hitl.Dependencies{Store: store, Auth: tokenSvc, Engine: engine})
+	if err != nil {
+		t.Fatalf("hitl.NewService: %v", err)
+	}
+	verifyOrch := verify.NewOrchestrator(cfg, store, blobs, engine, nil, verify.WithTokenService(tokenSvc))
+	t.Cleanup(func() { _ = verifyOrch.Shutdown(context.Background()) })
+
+	apiRouter, err := api.NewRouter(api.Dependencies{
+		Config: cfg,
+		Store:  store,
+		Blobs:  blobs,
+		Engine: engine,
+		Tokens: tokenSvc,
+		HITL:   hitlSvc,
+		Verify: verifyOrch,
+	})
+	if err != nil {
+		t.Fatalf("api.NewRouter: %v", err)
+	}
+
 	srv := &server{
-		cfg:    cfg,
-		store:  store,
-		tokens: tokenSvc,
-		logger: newLogger("error", &bytes.Buffer{}),
+		cfg:        cfg,
+		store:      store,
+		tokens:     tokenSvc,
+		apiRouter:  apiRouter,
+		webHandler: web.Handler(),
+		logger:     newLogger("error", &bytes.Buffer{}),
 	}
 
 	ts := httptest.NewServer(srv.routes())
@@ -76,12 +111,33 @@ func TestHealthzEndpoint(t *testing.T) {
 		Service       string `json:"service"`
 		SchemaVersion int64  `json:"schema_version"`
 		SQLiteWAL     string `json:"sqlite_wal"`
+		GitVersion    string `json:"git_version"`
+		JJVersion     string `json:"jj_version"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decode healthz json: %v", err)
 	}
-	if body.Status != "ok" || body.Service != "verset" || body.SchemaVersion < 1 || body.SQLiteWAL != "ok" {
+	if body.Status != "ok" || body.Service != "verset" || body.SchemaVersion < 1 || body.SQLiteWAL != "wal" || body.GitVersion == "" || body.JJVersion == "" {
 		t.Fatalf("unexpected healthz response: %+v", body)
+	}
+
+	rootResp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET / error: %v", err)
+	}
+	rootBody, _ := io.ReadAll(rootResp.Body)
+	_ = rootResp.Body.Close()
+	if rootResp.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(string(rootBody)), "<!doctype html") {
+		t.Fatalf("unexpected root web response: status=%d body=%s", rootResp.StatusCode, string(rootBody))
+	}
+
+	notFoundAPI, err := http.Get(ts.URL + "/api/v1/nonexistent")
+	if err != nil {
+		t.Fatalf("GET /api/v1/nonexistent error: %v", err)
+	}
+	_ = notFoundAPI.Body.Close()
+	if notFoundAPI.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected /api/v1/nonexistent to return 404 (not swallowed by SPA fallback), got %d", notFoundAPI.StatusCode)
 	}
 }
 
@@ -1058,7 +1114,12 @@ func TestGoldenPath2_MCPAgentWorkflowE2E(t *testing.T) {
 	sshAddr := reserveFreeLoopbackAddr(t)
 	baseURL := "http://" + httpAddr
 
-	cliEnv := append(os.Environ(),
+	fakeBinDir := filepath.Join(tmpRoot, "bin")
+	releaseMarker := filepath.Join(tmpRoot, "release-verify")
+	installControlledPodmanStub(t, fakeBinDir, releaseMarker)
+
+	cliEnv := envWithPrependedPath(os.Environ(), fakeBinDir)
+	cliEnv = append(cliEnv,
 		"VERSET_DATA_DIR="+dataDir,
 		"VERSET_HTTP_ADDR="+httpAddr,
 		"VERSET_SSH_ADDR="+sshAddr,
@@ -1566,6 +1627,10 @@ func TestGoldenPath2_MCPAgentWorkflowE2E(t *testing.T) {
 			t.Fatalf("verification_get %q = %v (ok=%v), want explicit JSON null", nullableKey, val, ok)
 		}
 	}
+	// Release controlled podman stub so background verification completes cleanly before shutdown.
+	if err := os.WriteFile(releaseMarker, []byte("go\n"), 0o644); err != nil {
+		t.Fatalf("write releaseMarker: %v", err)
+	}
 
 	resSub, err := cs.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name: "change_submit",
@@ -1732,5 +1797,504 @@ func mustDecodeMCPResult(t *testing.T, res *sdkmcp.CallToolResult, dst any) {
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
 		t.Fatalf("unmarshal StructuredContent into %T: %v\nraw=%s", dst, err, string(raw))
+	}
+}
+
+func envWithPrependedPath(base []string, extraDir string) []string {
+	out := make([]string, 0, len(base)+1)
+	found := false
+	for _, entry := range base {
+		if strings.HasPrefix(entry, "PATH=") {
+			cur := strings.TrimPrefix(entry, "PATH=")
+			out = append(out, "PATH="+extraDir+string(os.PathListSeparator)+cur)
+			found = true
+		} else {
+			out = append(out, entry)
+		}
+	}
+	if !found {
+		out = append(out, "PATH="+extraDir)
+	}
+	return out
+}
+
+func installControlledPodmanStub(t *testing.T, binDir, releaseMarker string) {
+	t.Helper()
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir stub bin: %v", err)
+	}
+	var waitBlock string
+	if releaseMarker != "" {
+		waitBlock = fmt.Sprintf(`
+i=0
+while [ ! -f %q ] && [ "$i" -lt 60 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
+`, releaseMarker)
+	}
+	script := fmt.Sprintf(`#!/usr/bin/env sh
+set -eu
+args="$*"
+case "$args" in
+  *"--network=none"*--read-only*--cap-drop=ALL* | *"--read-only"*--cap-drop=ALL*--network=none*)
+    ;;
+  *)
+    echo "missing required hardening flags: $args" >&2
+    exit 42
+    ;;
+esac
+%s
+echo "PASS controlled sandbox verification"
+exit 0
+`, waitBlock)
+	podmanPath := filepath.Join(binDir, "podman")
+	if err := os.WriteFile(podmanPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write podman stub: %v", err)
+	}
+}
+
+func doJSONRequest(t *testing.T, method, url, bearer string, body any, dst any) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request body for %s %s: %v", method, url, err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		t.Fatalf("NewRequest %s %s: %v", method, url, err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("%s %s error: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	rawResp, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response %s %s: %v", method, url, err)
+	}
+	if dst != nil && len(rawResp) > 0 && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := json.Unmarshal(rawResp, dst); err != nil {
+			t.Fatalf("decode response %s %s (%d): %v\nraw=%s", method, url, resp.StatusCode, err, string(rawResp))
+		}
+	}
+	return resp.StatusCode, rawResp
+}
+
+func TestM4_FullStackRESTHITLMCPVerifyMergeE2E(t *testing.T) {
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+
+	// 1. Build real verset binary (embedding web/build if built via npm run build).
+	versetBin := filepath.Join(tmpRoot, "verset")
+	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", versetBin, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build verset binary: %v\n%s", err, out)
+	}
+
+	fakeBinDir := filepath.Join(tmpRoot, "bin")
+	installControlledPodmanStub(t, fakeBinDir, "")
+
+	dataDir := filepath.Join(tmpRoot, "verset-data")
+	httpAddr := reserveFreeLoopbackAddr(t)
+	sshAddr := reserveFreeLoopbackAddr(t)
+	baseURL := "http://" + httpAddr
+
+	cliEnv := envWithPrependedPath(os.Environ(), fakeBinDir)
+	cliEnv = append(cliEnv,
+		"VERSET_DATA_DIR="+dataDir,
+		"VERSET_HTTP_ADDR="+httpAddr,
+		"VERSET_SSH_ADDR="+sshAddr,
+		"VERSET_BASE_URL="+baseURL,
+		"VERSET_SQLITE_BUSY_TIMEOUT_MS=10000",
+		"VERSET_MIRROR_DEFAULT_INTERVAL=0",
+		"VERSET_LOG_LEVEL=info",
+	)
+
+	// Mint operator PAT via CLI before starting live server.
+	var patRes struct {
+		OperatorID     string `json:"operator_id"`
+		PlaintextToken string `json:"plaintext_token"`
+	}
+	if err := json.Unmarshal(runVersetCLI(t, cliEnv, versetBin,
+		"token", "mint", "--kind=human_cli_pat", "--operator=alice", "--json",
+	), &patRes); err != nil || !strings.HasPrefix(patRes.PlaintextToken, "vsp_") {
+		t.Fatalf("mint alice PAT: err=%v token=%q", err, patRes.PlaintextToken)
+	}
+	vspToken := patRes.PlaintextToken
+
+	// 2. Launch live verset serve and wait for /api/v1/healthz.
+	serveCmd := exec.Command(versetBin, "serve")
+	serveCmd.Env = cliEnv
+	var serveOut, serveErr safeBuffer
+	serveCmd.Stdout = &serveOut
+	serveCmd.Stderr = &serveErr
+	if err := serveCmd.Start(); err != nil {
+		t.Fatalf("start verset serve: %v", err)
+	}
+	serveExited := false
+	defer func() {
+		if !serveExited && serveCmd.Process != nil {
+			_ = serveCmd.Process.Signal(syscall.SIGTERM)
+			_ = serveCmd.Wait()
+		}
+	}()
+	waitForHealthz(t, baseURL+"/api/v1/healthz", &serveOut, &serveErr)
+
+	// 3. Verify embedded web UI + SPA fallback + backend reservation + full /api/v1/healthz metadata.
+	var healthBody struct {
+		Status        string `json:"status"`
+		Service       string `json:"service"`
+		SchemaVersion int64  `json:"schema_version"`
+		SQLiteWAL     string `json:"sqlite_wal"`
+		GitVersion    string `json:"git_version"`
+		JJVersion     string `json:"jj_version"`
+	}
+	stCode, rawHealth := doJSONRequest(t, http.MethodGet, baseURL+"/api/v1/healthz", "", nil, &healthBody)
+	if stCode != http.StatusOK || healthBody.Status != "ok" || healthBody.SQLiteWAL != "wal" || healthBody.GitVersion == "" || healthBody.JJVersion == "" {
+		t.Fatalf("unexpected healthz (%d): %s", stCode, string(rawHealth))
+	}
+
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	rootResp, err := httpClient.Get(baseURL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	rootHTML, _ := io.ReadAll(rootResp.Body)
+	_ = rootResp.Body.Close()
+	if rootResp.StatusCode != http.StatusOK || !strings.Contains(rootResp.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("GET / unexpected response: status=%d ct=%q", rootResp.StatusCode, rootResp.Header.Get("Content-Type"))
+	}
+	// If web/build was compiled before go build, ensure the real SvelteKit app (not placeholder) is served.
+	if _, err := os.Stat(filepath.Join("..", "..", "web", "build", "index.html")); err == nil {
+		if strings.Contains(string(rootHTML), "Placeholder Build") || !strings.Contains(strings.ToLower(string(rootHTML)), "<!doctype html") {
+			t.Fatalf("expected real compiled SvelteKit HTML on GET /, got:\n%s", string(rootHTML))
+		}
+	}
+
+	spaResp, err := httpClient.Get(baseURL + "/alice/m4flow/stacks/01900000-0000-7000-8000-000000000001")
+	if err != nil {
+		t.Fatalf("GET SPA route: %v", err)
+	}
+	_ = spaResp.Body.Close()
+	if spaResp.StatusCode != http.StatusOK || !strings.Contains(spaResp.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("expected SPA history fallback 200 HTML, got status=%d ct=%q", spaResp.StatusCode, spaResp.Header.Get("Content-Type"))
+	}
+
+	for _, reserved404 := range []string{"/api/v1/not-a-real-route", "/mcp/subpath", "/alice/m4flow.git/unknown"} {
+		r404, err := httpClient.Get(baseURL + reserved404)
+		if err != nil {
+			t.Fatalf("GET %s: %v", reserved404, err)
+		}
+		_ = r404.Body.Close()
+		if r404.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected reserved backend path %s to return 404, got %d", reserved404, r404.StatusCode)
+		}
+	}
+
+	// 4. REST Create Repository (vsp_) + Smart HTTP initial main push.
+	var repoCreated struct {
+		ID string `json:"id"`
+	}
+	stCode, rawResp := doJSONRequest(t, http.MethodPost, baseURL+"/api/v1/repositories", vspToken, map[string]any{
+		"name":           "m4flow",
+		"description":    "M4 full-stack workflow repository",
+		"visibility":     "private",
+		"default_branch": "main",
+	}, &repoCreated)
+	if stCode != http.StatusCreated || !domain.ValidateUUIDv7(repoCreated.ID) {
+		t.Fatalf("POST /api/v1/repositories failed (%d): %s", stCode, string(rawResp))
+	}
+
+	seedClone := filepath.Join(tmpRoot, "seed-m4flow")
+	runGitCmd(t, "", "init", "--initial-branch=main", seedClone)
+	runGitCmd(t, seedClone, "config", "user.name", "Alice Maintainer")
+	runGitCmd(t, seedClone, "config", "user.email", "alice@verset.dev")
+	if err := os.MkdirAll(filepath.Join(seedClone, "src"), 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(seedClone, "src", "app.go"), []byte("package src\n\nfunc Hello() string { return \"hi\" }\n"), 0o644); err != nil {
+		t.Fatalf("write app.go: %v", err)
+	}
+	runGitCmd(t, seedClone, "add", ".")
+	runGitCmd(t, seedClone, "commit", "-m", "chore: initial trunk")
+	remoteURL := fmt.Sprintf("http://alice:%s@%s/alice/m4flow.git", vspToken, httpAddr)
+	runGitCmd(t, seedClone, "remote", "add", "origin", remoteURL)
+	runGitCmd(t, seedClone, "push", "-u", "origin", "main")
+	initialMainSHA := strings.TrimSpace(runGitCmd(t, seedClone, "rev-parse", "HEAD"))
+
+	// 5. REST Create Agent (vsp_) & Create Draft Intent (vsp_) & Mint Scoped Capability Token (vsp_).
+	var agentCreated struct {
+		ID string `json:"id"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost, baseURL+"/api/v1/agents", vspToken, map[string]any{
+		"slug":           "m4-codex-agent",
+		"display_name":   "M4 Codex Agent",
+		"agent_kind":     "local_cli",
+		"runtime_family": "codex",
+	}, &agentCreated)
+	if stCode != http.StatusCreated || !domain.ValidateUUIDv7(agentCreated.ID) {
+		t.Fatalf("POST /api/v1/agents failed (%d): %s", stCode, string(rawResp))
+	}
+
+	var intentCreated struct {
+		ID string `json:"id"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost, baseURL+"/api/v1/repositories/alice/m4flow/intents", vspToken, map[string]any{
+		"title":             "Add Greeter function",
+		"spec_markdown":     "Add Greeter() in src/greeter.go",
+		"origin_kind":       "web_ui",
+		"assigned_agent_id": agentCreated.ID,
+	}, &intentCreated)
+	if stCode != http.StatusCreated || !domain.ValidateUUIDv7(intentCreated.ID) {
+		t.Fatalf("POST /intents failed (%d): %s", stCode, string(rawResp))
+	}
+
+	var tokenMinted struct {
+		TokenID        string `json:"token_id"`
+		PlaintextToken string `json:"plaintext_token"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost, baseURL+"/api/v1/repositories/alice/m4flow/tokens", vspToken, map[string]any{
+		"token_kind":        "agent_capability",
+		"agent_identity_id": agentCreated.ID,
+		"intent_id":         intentCreated.ID,
+		"scopes": []string{
+			string(domain.ScopeReadRepo),
+			string(domain.ScopeWriteIntentPlan),
+			string(domain.ScopeWriteChanges),
+			string(domain.ScopeExecVerify),
+			string(domain.ScopeWriteTelemetry),
+		},
+		"write_path_globs":      []string{"src/**"},
+		"max_token_budget":      5000,
+		"max_verification_runs": 4,
+	}, &tokenMinted)
+	if stCode != http.StatusCreated || !strings.HasPrefix(tokenMinted.PlaintextToken, "vsc_") {
+		t.Fatalf("POST /tokens failed (%d): %s", stCode, string(rawResp))
+	}
+	vscToken := tokenMinted.PlaintextToken
+
+	// Assert vsc_ is strictly rejected (403) on [Human-Only] REST endpoints.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/api/v1/repositories/alice/m4flow/tokens", map[string]any{"token_kind": "agent_capability"}},
+		{http.MethodGet, "/api/v1/repositories/alice/m4flow/audit-events", nil},
+	} {
+		code, respBody := doJSONRequest(t, tc.method, baseURL+tc.path, vscToken, tc.body, nil)
+		if code != http.StatusForbidden {
+			t.Fatalf("expected 403 for vsc_ on [Human-Only] %s %s, got %d: %s", tc.method, tc.path, code, string(respBody))
+		}
+	}
+
+	// 6. Connect MCP Client (vsc_) and propose HITL-1 plan (`intent_propose_plan`).
+	mcpClient := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "m4-e2e-agent", Version: "0.1.0"}, nil)
+	mcpTransport := &sdkmcp.StreamableClientTransport{
+		Endpoint: baseURL + "/mcp",
+		HTTPClient: &http.Client{
+			Timeout:   15 * time.Second,
+			Transport: &e2eBearerTransport{base: http.DefaultTransport, token: vscToken},
+		},
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}
+	cs, err := mcpClient.Connect(ctx, mcpTransport, &sdkmcp.ClientSessionOptions{ProtocolVersion: vmcp.ProtocolVersion20260728})
+	if err != nil {
+		t.Fatalf("MCP Connect: %v", err)
+	}
+	defer func() { _ = cs.Close() }()
+
+	resPlan, err := cs.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name: "intent_propose_plan",
+		Arguments: map[string]any{
+			"intent_id": intentCreated.ID,
+			"summary":   "Implement Greeter() in src/greeter.go and run verification.",
+			"planned_changes": []map[string]any{{
+				"order":     1,
+				"title":     "Add src/greeter.go",
+				"rationale": "Provide Greeter helper",
+				"files":     []string{"src/greeter.go"},
+			}},
+			"target_path_globs": []string{"src/**"},
+			"test_strategy":     map[string]any{"commands": []string{"go test ./src/..."}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MCP intent_propose_plan: %v", err)
+	}
+	var outPlan vmcp.IntentProposePlanOutput
+	mustDecodeMCPResult(t, resPlan, &outPlan)
+	if outPlan.Status != "plan_pending" || outPlan.PlanVersion != 1 {
+		t.Fatalf("unexpected intent_propose_plan output: %+v", outPlan)
+	}
+
+	// Verify vsc_ is denied (403) when trying to approve its own plan via REST.
+	code, respBody := doJSONRequest(t, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/repositories/alice/m4flow/intents/%s/plan/decision", baseURL, intentCreated.ID),
+		vscToken, map[string]any{"decision": "approve", "plan_version": 1}, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 for vsc_ calling plan/decision, got %d: %s", code, string(respBody))
+	}
+
+	// 7. REST Human HITL-1 Plan Decision (approve + grant_token_unlock).
+	var planDecided struct {
+		Intent struct {
+			Status domain.IntentStatus `json:"status"`
+		} `json:"intent"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/repositories/alice/m4flow/intents/%s/plan/decision", baseURL, intentCreated.ID),
+		vspToken, map[string]any{
+			"decision":            "approve",
+			"plan_version":        1,
+			"comment":             "Approved for src/**",
+			"grant_token_unlock":  true,
+			"token_id_to_unlock":  tokenMinted.TokenID,
+			"approved_path_globs": []string{"src/**"},
+		}, &planDecided)
+	if stCode != http.StatusOK || planDecided.Intent.Status != domain.IntentPlanApproved {
+		t.Fatalf("POST /plan/decision failed (%d): %s", stCode, string(rawResp))
+	}
+
+	// 8. MCP change_apply_patch (vsc_) -> creates ChangeStack + Change + Revision.
+	resPatch, err := cs.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name: "change_apply_patch",
+		Arguments: map[string]any{
+			"intent_id":  intentCreated.ID,
+			"title":      "feat: add Greeter helper",
+			"patch_mode": "file_ops",
+			"file_ops": []map[string]any{{
+				"op":      "upsert",
+				"path":    "src/greeter.go",
+				"content": "package src\n\n// Greeter returns a greeting.\nfunc Greeter(name string) string { return \"Hello \" + name }\n",
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MCP change_apply_patch: %v", err)
+	}
+	var outPatch vmcp.ChangeApplyPatchOutput
+	mustDecodeMCPResult(t, resPatch, &outPatch)
+	if !domain.ValidateUUIDv7(outPatch.StackID) || !domain.ValidateJJChangeID(outPatch.JJChangeID) {
+		t.Fatalf("unexpected change_apply_patch output: %+v", outPatch)
+	}
+
+	// 9. REST Trigger Verification & Ingest Bundle (`POST .../verifications/trigger` + `POST .../verifications/bundles`).
+	var trigResp struct {
+		BundleID string `json:"bundle_id"`
+		Status   string `json:"status"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost,
+		baseURL+"/api/v1/repositories/alice/m4flow/verifications/trigger",
+		vspToken, map[string]any{
+			"stack_id":     outPatch.StackID,
+			"jj_change_id": outPatch.JJChangeID,
+			"revision_id":  outPatch.RevisionID,
+			"runner_kind":  "rootless_container",
+			"target_suite": "unit",
+			"async":        false,
+		}, &trigResp)
+	if stCode != http.StatusOK || !domain.ValidateUUIDv7(trigResp.BundleID) || trigResp.Status != "passed" {
+		t.Fatalf("POST /verifications/trigger failed (%d): %s", stCode, string(rawResp))
+	}
+
+	var ingestedBundle struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost,
+		baseURL+"/api/v1/repositories/alice/m4flow/verifications/bundles",
+		vspToken, map[string]any{
+			"bundle_id":    trigResp.BundleID,
+			"status":       "passed",
+			"exit_code":    0,
+			"duration_ms":  42,
+			"tests_total":  4,
+			"tests_passed": 4,
+			"stdout_text":  "PASS m4flow unit suite",
+		}, &ingestedBundle)
+	if stCode != http.StatusOK || ingestedBundle.Status != "passed" {
+		t.Fatalf("POST /verifications/bundles failed (%d): %s", stCode, string(rawResp))
+	}
+
+	// 10. REST Review Approval (`POST .../reviews`): deny vsc_ self-approval (403), allow human operator vsp_ (201).
+	code, respBody = doJSONRequest(t, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/repositories/alice/m4flow/changes/%s/reviews", baseURL, outPatch.JJChangeID),
+		vscToken, map[string]any{
+			"change_revision_id": outPatch.RevisionID,
+			"decision":           "approved",
+			"body":               "Agent self-approve attempt",
+		}, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 for vsc_ approved review, got %d: %s", code, string(respBody))
+	}
+
+	var reviewResp struct {
+		ReviewState domain.ReviewState `json:"review_state"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/repositories/alice/m4flow/changes/%s/reviews", baseURL, outPatch.JJChangeID),
+		vspToken, map[string]any{
+			"change_revision_id": outPatch.RevisionID,
+			"decision":           "approved",
+			"body":               "Verified and approved by alice",
+		}, &reviewResp)
+	if stCode != http.StatusCreated || reviewResp.ReviewState != domain.ReviewApproved {
+		t.Fatalf("POST /reviews failed (%d): %s", stCode, string(rawResp))
+	}
+
+	// 11. REST Merge Stack (`POST .../stacks/{stack_id}/merge`): deny vsc_ (403), allow vsp_ (200) -> trunk updated.
+	code, respBody = doJSONRequest(t, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/repositories/alice/m4flow/stacks/%s/merge", baseURL, outPatch.StackID),
+		vscToken, map[string]any{}, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 for vsc_ calling merge, got %d: %s", code, string(respBody))
+	}
+
+	var mergeResp struct {
+		StackID        string `json:"stack_id"`
+		MergeCommitSHA string `json:"merge_commit_sha"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/repositories/alice/m4flow/stacks/%s/merge", baseURL, outPatch.StackID),
+		vspToken, map[string]any{}, &mergeResp)
+	if stCode != http.StatusOK || mergeResp.MergeCommitSHA == "" || mergeResp.MergeCommitSHA == initialMainSHA {
+		t.Fatalf("POST /merge failed (%d): %s", stCode, string(rawResp))
+	}
+
+	lsOut := runGitCmd(t, "", "ls-remote", remoteURL, "refs/heads/main")
+	if !strings.HasPrefix(strings.TrimSpace(lsOut), mergeResp.MergeCommitSHA) {
+		t.Fatalf("git ls-remote main = %q, want merge commit %s", lsOut, mergeResp.MergeCommitSHA)
+	}
+
+	// Verify audit ledger is accessible via Human-Only REST endpoint.
+	stCode, rawAudit := doJSONRequest(t, http.MethodGet, baseURL+"/api/v1/repositories/alice/m4flow/audit-events", vspToken, nil, nil)
+	if stCode != http.StatusOK || !strings.Contains(string(rawAudit), "token.minted") {
+		t.Fatalf("GET /audit-events unexpected (%d): %s", stCode, string(rawAudit))
+	}
+
+	// 12. Clean SIGTERM shutdown & socket removal.
+	if err := serveCmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	if err := serveCmd.Wait(); err != nil {
+		t.Fatalf("verset serve shutdown error: %v\nstdout:\n%s\nstderr:\n%s", err, serveOut.String(), serveErr.String())
+	}
+	serveExited = true
+
+	if _, err := os.Stat(filepath.Join(dataDir, "tmp", "control.sock")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected control.sock removed on shutdown, got err=%v", err)
 	}
 }

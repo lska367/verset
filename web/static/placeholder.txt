@@ -1,0 +1,2 @@
+This placeholder keeps web/build/ present in Git before running `npm run build`,
+allowing `//go:embed all:build` in web/embed.go and `go test ./...` to succeed out of the box.

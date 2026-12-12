@@ -22,8 +22,7 @@ var tsKeywords = map[string]struct{}{
 }
 
 var (
-	tsImportQuotedRe = regexp.MustCompile(`(?:import|from|require)\s*\(?['"]([^'"]+)['"]`)
-	tsDeclStartRe    = regexp.MustCompile(`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(interface|type|class|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	tsDeclStartRe = regexp.MustCompile(`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(interface|type|class|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
 	tsFuncDeclRe     = regexp.MustCompile(`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(`)
 	tsArrowFuncRe    = regexp.MustCompile(`^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\s*\*?(?:\s+[A-Za-z_$][A-Za-z0-9_$]*)?\s*\(|(?:<[^>]*>\s*)?\([^)]*\)\s*(?::\s*[^=]+)?\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)`)
 	tsMethodRe       = regexp.MustCompile(`^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(`)
@@ -157,12 +156,6 @@ func stripTSJS(src []byte) (stripped []byte, lineStartDepths []int, imports []st
 	dst := make([]byte, n)
 	copy(dst, src)
 
-	for _, m := range tsImportQuotedRe.FindAllStringSubmatch(string(src), -1) {
-		if len(m) == 2 {
-			imports = append(imports, m[1])
-		}
-	}
-
 	type tplFrame struct {
 		braceDepth int
 	}
@@ -224,6 +217,11 @@ func stripTSJS(src []byte) (stripped []byte, lineStartDepths []int, imports []st
 					break
 				}
 				i++
+			}
+			if i-1 > start && src[i-1] == quote && isTSImportPrefix(dst[:start]) {
+				if spec := strings.TrimSpace(string(src[start+1 : i-1])); spec != "" {
+					imports = append(imports, spec)
+				}
 			}
 			maskRangeWithSpaces(dst, src, start, i)
 			canStartRegex = false
@@ -360,6 +358,36 @@ func stripTSJS(src []byte) (stripped []byte, lineStartDepths []int, imports []st
 	// Recompute lineStartDepths accurately over actual newlines (handles multi-line template/block spans cleanly).
 	lineStartDepths = computeLineBraceDepths(dst)
 	return dst, lineStartDepths, imports
+}
+
+func isTSImportPrefix(before []byte) bool {
+	j := len(before)
+	for j > 0 && (before[j-1] == ' ' || before[j-1] == '\t' || before[j-1] == '\r' || before[j-1] == '\n') {
+		j--
+	}
+	if j > 0 && before[j-1] == '(' {
+		j--
+		for j > 0 && (before[j-1] == ' ' || before[j-1] == '\t') {
+			j--
+		}
+		return endsWithTSWord(before[:j], "require") || endsWithTSWord(before[:j], "import")
+	}
+	return endsWithTSWord(before[:j], "from") || endsWithTSWord(before[:j], "import")
+}
+
+func endsWithTSWord(b []byte, word string) bool {
+	if len(b) < len(word) {
+		return false
+	}
+	start := len(b) - len(word)
+	if string(b[start:]) != word {
+		return false
+	}
+	if start == 0 {
+		return true
+	}
+	prev := b[start-1]
+	return !isIdentCont(prev) && prev != '.' && prev != '$'
 }
 
 func computeLineBraceDepths(stripped []byte) []int {

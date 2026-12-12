@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  }
+}
+
+/* Permissive highlight.js syntax theme (light + dark engineering polarity) */
+.hljs-comment,
+.hljs-quote {
+  color: #64748b;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #b42318;
+  font-weight: 500;
+}
+
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp {
+  color: #0e7490;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #6d28d9;
+  font-weight: 600;
+}
+
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in {
+  color: #0369a1;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable {
+  color: #b45309;
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: #0f766e;
+}
+
+.hljs-meta {
+  color: #475569;
+}
+
+.dark .hljs-comment,
+.dark .hljs-quote {
+  color: #64748b;
+}
+
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-subst {
+  color: #fb7185;
+}
+
+.dark .hljs-string,
+.dark .hljs-doctag,
+.dark .hljs-regexp {
+  color: #34d399;
+}
+
+.dark .hljs-title,
+.dark .hljs-section,
+.dark .hljs-selector-id {
+  color: #c084fc;
+}
+
+.dark .hljs-type,
+.dark .hljs-class .hljs-title,
+.dark .hljs-built_in {
+  color: #38bdf8;
+}
+
+.dark .hljs-number,
+.dark .hljs-literal,
+.dark .hljs-variable,
+.dark .hljs-template-variable {
+  color: #fbbf24;
+}
+
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-property {
+  color: #2dd4bf;
+}
+
+.dark .hljs-meta {
+  color: #94a3b8;
+}

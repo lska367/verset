@@ -256,15 +256,17 @@ func (s *TokenService) VerifyToken(ctx context.Context, raw string) (*domain.Tok
 	// 2. TypeScript with template literals, regexes, block comments, classes & arrow funcs.
 	tsSrc := `import { AuthClient } from './auth';
 
+// import { FakeLine } from './fake_line_comment';
 // export function FakeTSLine() {}
 /*
+import { FakeBlock } from './fake_block_comment';
 export class FakeTSBlock {
   fakeMethod() {}
 }
 */
-const tpl = ` + "`export function FakeTemplate() {} ${realHelper(AuthClient)}`" + `;
+const tpl = ` + "`import { FakeTpl } from './fake_template'; export function FakeTemplate() {} ${realHelper(AuthClient)}`" + `;
 const pattern = /export class FakeRegex {}/g;
-const str = "export interface FakeQuoted {}";
+const str = "import { FakeStr } from './fake_string'; export interface FakeQuoted {}";
 
 export interface StackView {
   id: string;
@@ -299,6 +301,9 @@ export const summarize = (s: StackView): string => s.id;
 	}
 	if hasAnySymbolNamed(tsRes.Symbols, "Fake") {
 		t.Fatalf("TS extractor leaked fake symbols from comments/strings/regex: %+v", tsRes.Symbols)
+	}
+	if len(tsRes.Imports) != 1 || tsRes.Imports[0] != "./auth" {
+		t.Fatalf("expected TS imports strictly [./auth] without comments/strings leaks, got %+v", tsRes.Imports)
 	}
 
 	// 3. Python with docstrings, raw triple-quotes, multiline signatures, and class methods.

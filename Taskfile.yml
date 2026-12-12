@@ -10,8 +10,15 @@ tasks:
     cmds:
       - ./scripts/fetch-jj-binary.sh
 
+  web-build:
+    desc: Build static SvelteKit frontend assets into web/build
+    cmds:
+      - cd web && npm run build
+
   build:
-    desc: Build static control-plane binary (CGO_ENABLED=0)
+    desc: Build static control-plane binary (CGO_ENABLED=0) with embedded frontend
+    deps:
+      - web-build
     cmds:
       - mkdir -p {{.BUILD_DIR}}
       - CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o {{.BUILD_DIR}}/{{.BIN_NAME}} ./cmd/verset

@@ -24,7 +24,9 @@ coverage.html
 
 # Frontend dependencies and static build output
 node_modules/
-web/build/
+web/node_modules/
+web/build/*
+!web/build/placeholder.txt
 web/.svelte-kit/
 web/dist/
 

@@ -309,3 +309,12 @@ if [[ "$failures" -gt 0 ]]; then
 fi
 
 echo "License audit PASSED: 0 forbidden or unrecognized licenses."
+
+if [[ -f "$ROOT_DIR/web/package-lock.json" ]]; then
+    if command -v node >/dev/null 2>&1; then
+        echo ""
+        node "$ROOT_DIR/web/scripts/audit-npm-licenses.mjs"
+    else
+        echo "Skipping NPM license audit ('node' not found in PATH)."
+    fi
+fi

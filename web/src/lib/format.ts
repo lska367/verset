@@ -1,0 +1,229 @@
+import type {
+  AgentRun,
+  FailedTestDetail,
+  Intent,
+  LineAttribution,
+  RepoPolicy,
+  StaticCheckResult,
+  StructuredPlan,
+  VerificationBundle
+} from './types';
+
+export function shortID(value?: string | null, len = 8): string {
+  if (!value) return '—';
+  return value.length <= len ? value : value.slice(0, len);
+}
+
+export function formatDurationMs(ms?: number | null): string {
+  if (ms === null || ms === undefined) return '—';
+  if (ms < 1000) return `${ms}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const min = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${min}m ${rem}s`;
+}
+
+export function formatTokens(n?: number | null): string {
+  if (n === null || n === undefined) return '0';
+  return n.toLocaleString('en-US');
+}
+
+export function formatUSD(usd?: number | null): string {
+  if (usd === null || usd === undefined) return '$0.0000';
+  return `$${usd.toFixed(4)}`;
+}
+
+export function formatUTC(ts?: string | null): string {
+  if (!ts) return '—';
+  return ts.replace('T', ' ').replace('Z', ' UTC');
+}
+
+export function parseJSONSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function parseRepoPolicy(raw?: string | null): RepoPolicy {
+  const defaults: RepoPolicy = {
+    allow_operator_approve_agent: true,
+    allow_human_self_approve: false,
+    require_plan_gate: true,
+    require_verification: true,
+    require_hitl_untaint_before_write: false,
+    allow_clean_agents_md_edit: false,
+    debounce_window_sec: 20
+  };
+  const parsed = parseJSONSafe<Partial<RepoPolicy>>(raw, {});
+  return { ...defaults, ...parsed };
+}
+
+export function parseStructuredPlan(intent: Intent): StructuredPlan {
+  const parsed = parseJSONSafe<StructuredPlan>(intent.plan_structured_json, {});
+  return {
+    summary: parsed.summary || intent.plan_markdown || '',
+    planned_changes: Array.isArray(parsed.planned_changes) ? parsed.planned_changes : [],
+    target_path_globs: Array.isArray(parsed.target_path_globs) ? parsed.target_path_globs : [],
+    test_strategy: parsed.test_strategy ?? { commands: [], expected_risks: [] }
+  };
+}
+
+export function parseAcceptanceCriteria(intent: Intent): string[] {
+  const parsed = parseJSONSafe<unknown>(intent.acceptance_criteria_json, []);
+  return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+}
+
+export function extractLineAttributionsFromRuns(
+  runs: AgentRun[],
+  filePath: string
+): LineAttribution[] {
+  const out: LineAttribution[] = [];
+  for (const run of runs) {
+    const trace = parseJSONSafe<{
+      files?: Array<{
+        path?: string;
+        conversations?: Array<{
+          contributor?: { type?: string; model_id?: string };
+          ranges?: Array<{ start_line?: number; end_line?: number; content_hash?: string }>;
+        }>;
+      }>;
+    }>(run.agent_trace_json, {});
+    if (!Array.isArray(trace.files)) continue;
+    for (const f of trace.files) {
+      if (f.path !== filePath || !Array.isArray(f.conversations)) continue;
+      for (const conv of f.conversations) {
+        const ctype = conv.contributor?.type;
+        const normalizedType: LineAttribution['contributor_type'] =
+          ctype === 'ai' || ctype === 'human' || ctype === 'mixed' ? ctype : 'unknown';
+        for (const r of conv.ranges ?? []) {
+          if (typeof r.start_line === 'number' && typeof r.end_line === 'number') {
+            out.push({
+              start_line: r.start_line,
+              end_line: r.end_line,
+              contributor_type: normalizedType,
+              model_id: conv.contributor?.model_id ?? run.gen_ai_request_model,
+              agent_run_id: run.id,
+              content_hash: r.content_hash ?? null
+            });
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export interface NormalizedBundleView {
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  affectedSubsetOnly: boolean;
+  failedTests: FailedTestDetail[];
+  coverageAvailable: boolean;
+  coverageBefore: number | null;
+  coverageAfter: number | null;
+  coverageDeltaPct: number | null;
+  staticChecks: StaticCheckResult[];
+  isFlaky: boolean;
+  flakyConfidence: number;
+  retriedCount: number;
+  flakyTestNames: string[];
+  historicalPassRate: number | null;
+  cacheHitRatio: number | null;
+}
+
+export function normalizeBundle(bundle: VerificationBundle): NormalizedBundleView {
+  const total = bundle.test_summary?.total ?? bundle.tests_total ?? 0;
+  const passed = bundle.test_summary?.passed ?? bundle.tests_passed ?? 0;
+  const failed = bundle.test_summary?.failed ?? bundle.tests_failed ?? 0;
+  const skipped = bundle.test_summary?.skipped ?? bundle.tests_skipped ?? 0;
+  const affectedSubsetOnly = bundle.test_summary?.affected_subset_only ?? false;
+  const failedTests = bundle.test_summary?.failed_tests ?? [];
+
+  const covDelta = bundle.coverage_delta?.delta_pct ?? bundle.coverage_delta_pct ?? null;
+  const coverageAvailable = bundle.coverage_delta?.available ?? covDelta !== null;
+
+  let staticChecks: StaticCheckResult[] = bundle.static_checks ?? [];
+  if (staticChecks.length === 0 && bundle.sast_summary_json) {
+    const parsed = parseJSONSafe<{ checks?: StaticCheckResult[]; static_checks?: StaticCheckResult[] }>(
+      bundle.sast_summary_json,
+      {}
+    );
+    staticChecks = parsed.checks ?? parsed.static_checks ?? [];
+  }
+
+  const flakyTestNames = bundle.flaky?.flaky_test_names ?? bundle.flaky_tests ?? [];
+  const isFlaky = bundle.flaky?.is_flaky ?? (bundle.status === 'flaky' || flakyTestNames.length > 0);
+  const cacheHitRatio =
+    bundle.dagger_cache_hit_ratio !== undefined && bundle.dagger_cache_hit_ratio !== null
+      ? bundle.dagger_cache_hit_ratio
+      : bundle.dagger_cache_hit
+        ? 1.0
+        : null;
+
+  return {
+    total,
+    passed,
+    failed,
+    skipped,
+    affectedSubsetOnly,
+    failedTests,
+    coverageAvailable,
+    coverageBefore: bundle.coverage_delta?.line_pct_before ?? null,
+    coverageAfter: bundle.coverage_delta?.line_pct_after ?? null,
+    coverageDeltaPct: covDelta,
+    staticChecks,
+    isFlaky,
+    flakyConfidence: bundle.flaky?.flaky_confidence ?? 0,
+    retriedCount: bundle.flaky?.retried_count ?? 0,
+    flakyTestNames,
+    historicalPassRate: bundle.flaky?.historical_pass_rate ?? null,
+    cacheHitRatio
+  };
+}
+
+export function statusBadgeClasses(status: string): string {
+  switch (status) {
+    case 'passed':
+    case 'approved':
+    case 'merged':
+    case 'plan_approved':
+    case 'completed':
+    case 'clean':
+    case 'ok':
+    case 'allowed':
+    case 'succeeded':
+    case 'resolved':
+      return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+    case 'failed':
+    case 'conflicted':
+    case 'changes_requested':
+    case 'quarantined':
+    case 'denied':
+    case 'critical':
+    case 'security_block':
+    case 'blocking':
+    case 'aborted':
+      return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+    case 'flaky':
+    case 'tainted':
+    case 'plan_pending':
+    case 'warning':
+    case 'suggestion':
+    case 'merging':
+    case 'waiting_hitl':
+      return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+    case 'in_progress':
+    case 'running':
+    case 'planning':
+    case 'open':
+      return 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30';
+    default:
+      return 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30';
+  }
+}
