@@ -37,6 +37,7 @@ type ActionAuthRequest struct {
 	NetworkMode      domain.NetworkPolicy
 	InputTokenDelta  int64
 	OutputTokenDelta int64
+	CostUSDDelta     float64
 	UntrustedSource  string
 	ClientIP         string
 	RequestID        string
@@ -190,7 +191,8 @@ func (s *TokenService) AuthorizeToolOrAction(ctx context.Context, claims *domain
 
 	// Refresh persisted token state so taint, untaint, scope, and revocation changes take effect
 	// immediately even under stateless MCP 2026-07-28 requests.
-	if err := s.refreshAgentClaims(ctx, claims, string(req.Action), meta); err != nil {
+	persisted, err := s.refreshAgentClaims(ctx, claims, string(req.Action), meta)
+	if err != nil {
 		return err
 	}
 
@@ -357,6 +359,46 @@ func (s *TokenService) AuthorizeToolOrAction(ctx context.Context, claims *domain
 			})
 			return fmt.Errorf("%w: network_mode=allowlist_proxy is forbidden under tainted session", domain.ErrTaintedForbidden)
 		}
+		if qStore := s.resolveQuotaStore(); qStore != nil && persisted != nil {
+			if err := CheckCostQuota(ctx, qStore, persisted); err != nil {
+				_ = s.appendAudit(ctx, auditRecord{
+					repoID:            repoIDPtr,
+					actorUserID:       &claims.OperatorID,
+					actorAgentID:      agentIDPtr,
+					capabilityTokenID: tokenIDPtr,
+					eventType:         "policy.quota_cost_exceeded",
+					severity:          domain.AuditSeverityWarning,
+					resourceType:      "capability_token",
+					resourceID:        tokenIDPtr,
+					outcome:           domain.AuditOutcomeDenied,
+					meta:              meta,
+					details: map[string]any{
+						"action":       string(req.Action),
+						"max_cost_usd": *persisted.MaxCostUSD,
+					},
+				})
+				return err
+			}
+			if err := CheckSandboxQuota(ctx, qStore, persisted); err != nil {
+				_ = s.appendAudit(ctx, auditRecord{
+					repoID:            repoIDPtr,
+					actorUserID:       &claims.OperatorID,
+					actorAgentID:      agentIDPtr,
+					capabilityTokenID: tokenIDPtr,
+					eventType:         "policy.quota_sandbox_exceeded",
+					severity:          domain.AuditSeverityWarning,
+					resourceType:      "capability_token",
+					resourceID:        tokenIDPtr,
+					outcome:           domain.AuditOutcomeDenied,
+					meta:              meta,
+					details: map[string]any{
+						"action":                   string(req.Action),
+						"max_concurrent_sandboxes": persisted.MaxConcurrentSandboxes,
+					},
+				})
+				return err
+			}
+		}
 		if claims.MaxVerificationRuns != nil && s.verifications != nil {
 			count, err := s.verifications.CountVerificationRunsByToken(ctx, claims.TokenID)
 			if err != nil {
@@ -385,7 +427,31 @@ func (s *TokenService) AuthorizeToolOrAction(ctx context.Context, claims *domain
 		}
 	}
 
-	// 7. Token consumption budget enforcement on telemetry reporting.
+	// 7. Token consumption and USD cost budget enforcement on telemetry reporting.
+	if req.Action == ActionReportTelemetry {
+		if qStore := s.resolveQuotaStore(); qStore != nil && persisted != nil {
+			if err := CheckCostQuotaWithDelta(ctx, qStore, persisted, req.CostUSDDelta); err != nil {
+				_ = s.appendAudit(ctx, auditRecord{
+					repoID:            repoIDPtr,
+					actorUserID:       &claims.OperatorID,
+					actorAgentID:      agentIDPtr,
+					capabilityTokenID: tokenIDPtr,
+					eventType:         "policy.quota_cost_exceeded",
+					severity:          domain.AuditSeverityWarning,
+					resourceType:      "capability_token",
+					resourceID:        tokenIDPtr,
+					outcome:           domain.AuditOutcomeDenied,
+					meta:              meta,
+					details: map[string]any{
+						"action":         string(req.Action),
+						"cost_usd_delta": req.CostUSDDelta,
+						"max_cost_usd":   *persisted.MaxCostUSD,
+					},
+				})
+				return err
+			}
+		}
+	}
 	if req.Action == ActionReportTelemetry && claims.MaxTokenBudget != nil && s.runs != nil {
 		inUsed, outUsed, _, err := s.runs.SumTokenUsageByCapabilityToken(ctx, claims.TokenID)
 		if err != nil {
@@ -414,8 +480,29 @@ func (s *TokenService) AuthorizeToolOrAction(ctx context.Context, claims *domain
 		}
 	}
 
-	// 8. Write path enforcement + HITL-1 Plan Gate + RepoPolicy checks.
+	// 8. Write path enforcement + HITL-1 Plan Gate + RepoPolicy checks + USD cost quota.
 	if req.Action == ActionWriteFiles {
+		if qStore := s.resolveQuotaStore(); qStore != nil && persisted != nil {
+			if err := CheckCostQuota(ctx, qStore, persisted); err != nil {
+				_ = s.appendAudit(ctx, auditRecord{
+					repoID:            repoIDPtr,
+					actorUserID:       &claims.OperatorID,
+					actorAgentID:      agentIDPtr,
+					capabilityTokenID: tokenIDPtr,
+					eventType:         "policy.quota_cost_exceeded",
+					severity:          domain.AuditSeverityWarning,
+					resourceType:      "capability_token",
+					resourceID:        tokenIDPtr,
+					outcome:           domain.AuditOutcomeDenied,
+					meta:              meta,
+					details: map[string]any{
+						"action":       string(req.Action),
+						"max_cost_usd": *persisted.MaxCostUSD,
+					},
+				})
+				return err
+			}
+		}
 		policy := domain.DefaultRepoPolicy()
 		if s.repos != nil && claims.RepoID != "" {
 			repo, err := s.repos.GetRepositoryByID(ctx, claims.RepoID)
@@ -527,9 +614,9 @@ func (s *TokenService) AuthorizeToolOrAction(ctx context.Context, claims *domain
 	return nil
 }
 
-func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.TokenClaims, actionName string, meta AuditMeta) error {
+func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.TokenClaims, actionName string, meta AuditMeta) (*domain.CapabilityToken, error) {
 	if s.tokens == nil {
-		return nil
+		return nil, nil
 	}
 	repoIDPtr := nonEmptyPtr(claims.RepoID)
 	agentIDPtr := nonEmptyPtr(claims.AgentIdentityID)
@@ -545,7 +632,7 @@ func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.To
 			meta:         meta,
 			details:      map[string]any{"reason": "missing_token_id", "action": actionName},
 		})
-		return fmt.Errorf("%w: missing token_id", domain.ErrTokenInvalid)
+		return nil, fmt.Errorf("%w: missing token_id", domain.ErrTokenInvalid)
 	}
 
 	tokenIDPtr := nonEmptyPtr(claims.TokenID)
@@ -565,12 +652,12 @@ func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.To
 				meta:              meta,
 				details:           map[string]any{"reason": "token_not_found", "action": actionName},
 			})
-			return domain.ErrTokenInvalid
+			return nil, domain.ErrTokenInvalid
 		}
-		return err
+		return nil, err
 	}
 	if persisted.TokenKind != domain.TokenKindAgentCapability {
-		return domain.ErrTokenInvalid
+		return nil, domain.ErrTokenInvalid
 	}
 	if persisted.RevokedAt != nil {
 		_ = s.appendAudit(ctx, auditRecord{
@@ -586,7 +673,7 @@ func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.To
 			meta:              meta,
 			details:           map[string]any{"reason": "token_revoked", "action": actionName},
 		})
-		return domain.ErrTokenRevoked
+		return nil, domain.ErrTokenRevoked
 	}
 	expTime, parseErr := domain.ParseUTC(persisted.ExpiresAt)
 	if parseErr != nil || !s.now().Before(expTime) {
@@ -603,7 +690,7 @@ func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.To
 			meta:              meta,
 			details:           map[string]any{"reason": "token_expired", "action": actionName},
 		})
-		return domain.ErrTokenExpired
+		return nil, domain.ErrTokenExpired
 	}
 
 	claims.TaintState = persisted.TaintState
@@ -615,8 +702,11 @@ func (s *TokenService) refreshAgentClaims(ctx context.Context, claims *domain.To
 	claims.Scopes = scopesToStrings(persisted.Scopes)
 	claims.PathGlobs = slices.Clone(persisted.WritePathGlobs)
 	claims.DenyPathGlobs = slices.Clone(persisted.DenyPathGlobs)
+	claims.MaxTokenBudget = persisted.MaxTokens
+	claims.MaxCostUSD = persisted.MaxCostUSD
+	claims.MaxVerificationRuns = persisted.MaxVerificationRuns
 	claims.ExpiresAt = persisted.ExpiresAt
-	return nil
+	return persisted, nil
 }
 
 func defaultScopeForAction(action ActionKind) domain.Scope {

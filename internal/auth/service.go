@@ -26,6 +26,7 @@ type Dependencies struct {
 	Reviews       domain.ReviewStore
 	Runs          domain.AgentRunStore
 	Verifications domain.VerificationStore
+	Quotas        domain.QuotaStore
 	Clock         func() time.Time
 }
 
@@ -42,6 +43,7 @@ type TokenService struct {
 	reviews       domain.ReviewStore
 	runs          domain.AgentRunStore
 	verifications domain.VerificationStore
+	quotas        domain.QuotaStore
 	clock         func() time.Time
 }
 
@@ -50,6 +52,16 @@ func NewTokenService(deps Dependencies) *TokenService {
 	clk := deps.Clock
 	if clk == nil {
 		clk = func() time.Time { return time.Now().UTC() }
+	}
+	quotas := deps.Quotas
+	if quotas == nil {
+		if q, ok := deps.Tokens.(domain.QuotaStore); ok {
+			quotas = q
+		} else if q, ok := deps.Runs.(domain.QuotaStore); ok {
+			quotas = q
+		} else if q, ok := deps.Verifications.(domain.QuotaStore); ok {
+			quotas = q
+		}
 	}
 	return &TokenService{
 		tokens:        deps.Tokens,
@@ -62,12 +74,17 @@ func NewTokenService(deps Dependencies) *TokenService {
 		reviews:       deps.Reviews,
 		runs:          deps.Runs,
 		verifications: deps.Verifications,
+		quotas:        quotas,
 		clock:         clk,
 	}
 }
 
 // NewTokenServiceFromStore constructs a TokenService backed by a unified domain.Store.
 func NewTokenServiceFromStore(store domain.Store) *TokenService {
+	var qStore domain.QuotaStore
+	if q, ok := store.(domain.QuotaStore); ok {
+		qStore = q
+	}
 	return NewTokenService(Dependencies{
 		Tokens:        store,
 		Audits:        store,
@@ -79,6 +96,7 @@ func NewTokenServiceFromStore(store domain.Store) *TokenService {
 		Reviews:       store,
 		Runs:          store,
 		Verifications: store,
+		Quotas:        qStore,
 	})
 }
 
@@ -590,7 +608,7 @@ func (s *TokenService) AuthorizeReviewDecision(ctx context.Context, req ReviewAu
 		if claims.TokenKind != domain.TokenKindAgentCapability {
 			return nil, fmt.Errorf("%w: expected agent capability claims", domain.ErrForbidden)
 		}
-		if err := s.refreshAgentClaims(ctx, claims, "submit_review", meta); err != nil {
+		if _, err := s.refreshAgentClaims(ctx, claims, "submit_review", meta); err != nil {
 			return nil, err
 		}
 		if claims.RepoID != change.RepoID {

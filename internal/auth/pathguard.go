@@ -160,6 +160,79 @@ func ValidateWritePaths(rawPaths []string, opts PathCheckOptions) ([]string, err
 	return normalized, nil
 }
 
+// normalizeReadPath cleans a repo-relative POSIX path for read-exclusion evaluation,
+// failing closed on empty paths, NUL bytes, Windows backslashes, absolute paths,
+// and any ".." traversal segment.
+func normalizeReadPath(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	if strings.ContainsRune(raw, 0) || strings.ContainsRune(raw, '\\') {
+		return "", false
+	}
+	if strings.HasPrefix(raw, "/") {
+		return "", false
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	cleaned := path.Clean(raw)
+	if cleaned == "" || cleaned == "." || cleaned == ".." ||
+		strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+// IsReadDenied reports whether rawPath is forbidden to read under denyGlobs.
+// Path traversal (".."), absolute paths, backslashes, NUL bytes, and empty paths
+// always fail closed (returning true), even when denyGlobs is empty.
+func IsReadDenied(rawPath string, denyGlobs []string) bool {
+	cleanPath, ok := normalizeReadPath(rawPath)
+	if !ok {
+		return true
+	}
+	for _, rawPat := range denyGlobs {
+		pat := strings.TrimSpace(rawPat)
+		if pat == "" {
+			continue
+		}
+		pat = strings.TrimPrefix(pat, "./")
+		pat = strings.TrimPrefix(pat, "/")
+		if pat == "" {
+			continue
+		}
+		if matchGlob(pat, cleanPath) {
+			return true
+		}
+		// If a deny glob targets a directory subtree (e.g. "secrets/**" or "**/secrets/**"),
+		// also deny the directory entry itself ("secrets" or "a/secrets").
+		if strings.HasSuffix(pat, "/**") {
+			dirPat := strings.TrimSuffix(pat, "/**")
+			if dirPat != "" && matchGlob(dirPat, cleanPath) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ValidateReadPath returns the clean normalized repo-relative path if allowed,
+// or domain.ErrPathDenied if rawPath is malformed, traverses outside the repo,
+// or matches denyGlobs.
+func ValidateReadPath(rawPath string, denyGlobs []string) (string, error) {
+	cleanPath, ok := normalizeReadPath(rawPath)
+	if !ok {
+		return "", fmt.Errorf("%w: invalid or traversal read path %q", domain.ErrPathDenied, rawPath)
+	}
+	if IsReadDenied(cleanPath, denyGlobs) {
+		return "", fmt.Errorf("%w: path %q matches read_deny_path_globs", domain.ErrPathDenied, cleanPath)
+	}
+	return cleanPath, nil
+}
+
 func matchAnyGlob(patterns []string, target string) bool {
 	for _, pat := range patterns {
 		if matchGlob(pat, target) {

@@ -17,6 +17,7 @@ const (
 	claimsContextKey contextKey = iota + 1
 	humanUserContextKey
 	requestIDContextKey
+	sessionContextKey
 )
 
 // RepoIDExtractor extracts an optional expected repository UUIDv7 from an HTTP request.
@@ -59,6 +60,17 @@ func ContextWithRequestID(ctx context.Context, reqID string) context.Context {
 func RequestIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDContextKey).(string)
 	return id
+}
+
+// ContextWithSession attaches an authenticated human UserSession to ctx.
+func ContextWithSession(ctx context.Context, session *domain.UserSession) context.Context {
+	return context.WithValue(ctx, sessionContextKey, session)
+}
+
+// SessionFromContext retrieves the authenticated human UserSession stored in ctx.
+func SessionFromContext(ctx context.Context) (*domain.UserSession, bool) {
+	sess, ok := ctx.Value(sessionContextKey).(*domain.UserSession)
+	return sess, ok && sess != nil
 }
 
 // RequireAgentToken returns net/http middleware enforcing `Authorization: Bearer vsc_<token>`.
@@ -134,8 +146,27 @@ func RequireHumanAuth(svc *TokenService, sessions HumanSessionAuthenticator, rep
 				return
 			}
 			if sessions != nil {
-				user, err := sessions.AuthenticateSession(r)
+				var (
+					user *domain.User
+					sess *domain.UserSession
+					err  error
+				)
+				if rich, ok := sessions.(interface {
+					AuthenticateHumanSession(context.Context, *http.Request) (*domain.User, *domain.UserSession, error)
+				}); ok {
+					user, sess, err = rich.AuthenticateHumanSession(r.Context(), r)
+				} else {
+					user, err = sessions.AuthenticateSession(r)
+				}
 				if err != nil {
+					if errors.Is(err, ErrCSRFInvalid) {
+						writeProblem(w, r, http.StatusForbidden, "CSRF_TOKEN_INVALID", err.Error())
+						return
+					}
+					if errors.Is(err, domain.ErrForbidden) {
+						writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
+						return
+					}
 					writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 					return
 				}
@@ -145,6 +176,9 @@ func RequireHumanAuth(svc *TokenService, sessions HumanSessionAuthenticator, rep
 						return
 					}
 					ctx := ContextWithHumanUser(r.Context(), user)
+					if sess != nil {
+						ctx = ContextWithSession(ctx, sess)
+					}
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
@@ -166,6 +200,14 @@ func writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
 		writeProblem(w, r, http.StatusForbidden, "PATH_SCOPE_DENIED", err.Error())
 	case errors.Is(err, domain.ErrSelfApprovalForbidden):
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN_SELF_APPROVAL", err.Error())
+	case errors.Is(err, ErrCSRFInvalid):
+		writeProblem(w, r, http.StatusForbidden, "CSRF_TOKEN_INVALID", err.Error())
+	case errors.Is(err, domain.ErrQuotaCostExceeded):
+		writeProblem(w, r, http.StatusTooManyRequests, "QUOTA_COST_EXCEEDED", err.Error())
+	case errors.Is(err, domain.ErrQuotaSandboxExceeded):
+		writeProblem(w, r, http.StatusTooManyRequests, "QUOTA_SANDBOX_EXCEEDED", err.Error())
+	case errors.Is(err, domain.ErrBudgetExceeded):
+		writeProblem(w, r, http.StatusTooManyRequests, "BUDGET_EXCEEDED", err.Error())
 	case errors.Is(err, domain.ErrForbidden):
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
 	default:
