@@ -1,0 +1,170 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  license-and-hygiene:
+    name: License Audit & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund --legacy-peer-deps
+
+      - name: Enforce ADR-004 permissive-only licenses (Go + NPM)
+        run: ./scripts/license-audit.sh
+
+      - name: Verify THIRD_PARTY_NOTICES is in sync
+        run: |
+          ./scripts/generate-notices.sh
+          git diff --exit-code THIRD_PARTY_NOTICES
+
+      - name: Check repository hygiene (links & build artifacts)
+        run: |
+          set -euo pipefail
+          if git grep -nE '\]\(file:///' -- docs/ README.md CONTRIBUTING.md AGENTS.md DESIGN.md; then
+            echo "ERROR: local file:/// paths must not be committed; use relative Markdown links." >&2
+            exit 1
+          fi
+          tracked_build="$(git ls-files web/build | grep -v '^web/build/placeholder\.txt$' || true)"
+          if [[ -n "$tracked_build" ]]; then
+            echo "ERROR: built assets under web/build/ must not be tracked:" >&2
+            echo "$tracked_build" >&2
+            exit 1
+          fi
+
+  web-and-design:
+    name: Web Check, Build & DESIGN.md Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Lint DESIGN.md and verify exported CSS tokens
+        run: |
+          set -euo pipefail
+          npx --yes @google/design.md lint DESIGN.md
+          tmp_tokens="$(mktemp)"
+          trap 'rm -f "$tmp_tokens"' EXIT
+          {
+            echo "/* Auto-generated from DESIGN.md via: npx @google/design.md export --format css-vars --prefix gh DESIGN.md */"
+            npx --yes @google/design.md export --format css-vars --prefix gh DESIGN.md
+          } > "$tmp_tokens"
+          diff -u web/src/styles/design-tokens.css "$tmp_tokens"
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund --legacy-peer-deps
+
+      - name: Run svelte-check and static build
+        working-directory: web
+        run: |
+          npm run check
+          npm run build
+
+  go-vet-and-test:
+    name: Go Vet, Race Tests & Static Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install pinned static jj binary
+        run: |
+          INSTALL_DIR="$HOME/.local/bin" ./scripts/fetch-jj-binary.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify git and jj versions
+        run: |
+          git --version
+          jj --version
+
+      - name: Build embedded SvelteKit frontend
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund --legacy-peer-deps
+          npm run build
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run full race test suite
+        run: go test -count=1 -race ./...
+
+      - name: Verify CGO_ENABLED=0 static binary build
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/verset ./cmd/verset
+          /tmp/verset version
+
+  docker-build:
+    name: Container Build & Runtime Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose manifest
+        run: docker compose -f deploy/compose.yaml config >/dev/null
+
+      - name: Build production container image
+        run: |
+          docker build \
+            --build-arg VERSET_VERSION=ci \
+            --build-arg VERSET_COMMIT="${GITHUB_SHA::7}" \
+            -t verset:ci \
+            .
+
+      - name: Smoke-test non-root runtime, git, jj, and verset binary
+        run: |
+          docker run --rm --entrypoint "" verset:ci sh -c \
+            'test "$(id -u)" = "10001" && git --version && jj --version && /usr/local/bin/verset version'

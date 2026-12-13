@@ -311,6 +311,17 @@ sudo systemctl enable --now verset
 
 ---
 
+## Contributing & PR Process
+
+Contributions are welcome! Before opening a pull request, please review:
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Go/SvelteKit coding standards, ADR-004 supply-chain license redline, Conventional Commits, AI-assisted contribution disclosure, and PR review/merge rules
+- [AGENTS.md](AGENTS.md) — Repository engineering guardrails for human and coding-agent contributors
+- [DESIGN.md](DESIGN.md) — GitHub Primer-inspired visual design system and WCAG-verified tokens for `web/`
+- [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) — Required pre-merge PR checklist
+
+---
+
 ## Documentation
 
 - [Initial Product & Technical Blueprint](docs/initial-proposal.md)

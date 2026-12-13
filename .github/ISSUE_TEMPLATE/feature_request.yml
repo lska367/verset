@@ -1,0 +1,28 @@
+name: Feature Request / Proposal
+description: Propose a new capability, API/MCP improvement, or Phase 2 enhancement
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check [docs/design/00-adr-and-v0.1-scope.md](https://github.com/lska367/verset/blob/main/docs/design/00-adr-and-v0.1-scope.md) and ADR-004 (permissive-only Apache-2.0 supply chain) before proposing new dependencies or architectural changes.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow gap or friction does this solve for human or coding-agent users?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the proposed API, MCP tool/resource, CLI, or UI behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: security_and_licenses
+    attributes:
+      label: Security & Supply-Chain Impact (Optional)
+      description: Note any new Go/NPM dependencies (must be Apache-2.0/MIT/BSD/ISC/Unlicense/0BSD only) or trust-boundary implications.

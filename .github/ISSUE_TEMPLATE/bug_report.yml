@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a reproducible bug in Verset (control plane, jjengine, Git gateway, MCP, verify, or Web UI)
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For suspected **security vulnerabilities** (auth bypass, taint escape, sandbox breakout), please do **not** open a public issue—use GitHub Security Advisories instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - "Control Plane / CLI (cmd/verset)"
+        - "Git Gateway & jj Engine (internal/vcs)"
+        - "MCP Gateway & RepoMap (internal/mcp, internal/context)"
+        - "Auth, Tokens & Taint Policy (internal/auth)"
+        - "HITL, Verify & REST API (internal/hitl, internal/verify, internal/api)"
+        - "SQLite Storage & Migrations (internal/store/sqlite)"
+        - "Embedded Web UI & DESIGN.md (web/)"
+        - "Container & Deploy Templates (Dockerfile, deploy/)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and how it differs from expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `...`
+        2. Send request / push to `...`
+        3. Observe error `...`
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - Verset version (`verset version`):
+        - OS / Arch (or Docker image):
+        - `git --version`:
+        - `jj --version`:
+        - `VERSET_VERIFY_RUNNER`:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Error Output
+      description: Redact any `vsp_` / `vsc_` tokens or credentials before pasting.
+      render: shell
