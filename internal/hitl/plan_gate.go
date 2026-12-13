@@ -11,6 +11,7 @@ import (
 
 	"github.com/lska367/verset/internal/auth"
 	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/events"
 )
 
 // CreateIntentRequest defines inputs to create a new Intent/Spec.
@@ -383,6 +384,35 @@ func (s *Service) ProposePlan(ctx context.Context, req ProposePlanRequest) (*dom
 	if err != nil {
 		return nil, err
 	}
+
+	var planNotify []string
+	if actorAgentID != nil || updated.CreatedByUserID != actorUserID {
+		if strings.TrimSpace(updated.CreatedByUserID) != "" {
+			planNotify = []string{updated.CreatedByUserID}
+		}
+	}
+	s.emitEvent(
+		ctx,
+		events.Event{
+			Type:   events.EventIntentPlanPending,
+			RepoID: updated.RepoID,
+			Payload: map[string]any{
+				"intent_id":          updated.ID,
+				"sequence_no":        updated.SequenceNo,
+				"title":              updated.Title,
+				"plan_version":       updated.PlanVersion,
+				"plan_digest_sha256": digest,
+				"actor_user_id":      actorUserID,
+				"actor_agent_id":     actorAgentID,
+			},
+		},
+		planNotify,
+		fmt.Sprintf("Plan v%d pending approval: %s", updated.PlanVersion, updated.Title),
+		"A plan proposal is ready for HITL-1 human approval.",
+		"intent",
+		updated.ID,
+	)
+
 	return updated, nil
 }
 
@@ -587,6 +617,47 @@ func (s *Service) DecidePlan(ctx context.Context, req PlanDecisionRequest) (*Pla
 	if err != nil {
 		return nil, err
 	}
+
+	var evType string
+	var notifTitle string
+	switch req.Decision {
+	case domain.PlanDecisionApprove:
+		evType = events.EventIntentPlanApproved
+		notifTitle = fmt.Sprintf("Plan approved: %s", result.Intent.Title)
+	case domain.PlanDecisionRequestRevision:
+		evType = events.EventIntentPlanRevised
+		notifTitle = fmt.Sprintf("Plan revision requested: %s", result.Intent.Title)
+	case domain.PlanDecisionAbandon:
+		evType = events.EventIntentPlanAbandoned
+		notifTitle = fmt.Sprintf("Intent abandoned: %s", result.Intent.Title)
+	}
+	if evType != "" {
+		s.emitEvent(
+			ctx,
+			events.Event{
+				Type:   evType,
+				RepoID: result.Intent.RepoID,
+				Payload: map[string]any{
+					"intent_id":          result.Intent.ID,
+					"sequence_no":        result.Intent.SequenceNo,
+					"title":              result.Intent.Title,
+					"decision":           string(req.Decision),
+					"status":             string(result.Intent.Status),
+					"plan_version":       result.Intent.PlanVersion,
+					"actor_user_id":      humanUser.ID,
+					"comment":            req.Comment,
+					"grant_token_unlock": req.GrantTokenUnlock,
+					"revoked_tokens":     result.RevokedTokens,
+				},
+			},
+			notifyIfDifferent(result.Intent.CreatedByUserID, humanUser.ID),
+			notifTitle,
+			req.Comment,
+			"intent",
+			result.Intent.ID,
+		)
+	}
+
 	return result, nil
 }
 
