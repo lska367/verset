@@ -2,6 +2,7 @@
   import type { AgentRun, CommentSeverity, DiffFile, ReviewComment } from '../types';
   import { parseUnifiedFileDiff, sha256HunkDigest, type ParsedDiffLine } from '../diff';
   import { extractLineAttributionsFromRuns, formatUTC, shortID, statusBadgeClasses } from '../format';
+  import Icons from './Icons.svelte';
 
   interface Props {
     jjChangeId: string;
@@ -42,6 +43,57 @@
 
   let generalBody = $state('');
   let generalSeverity = $state<CommentSeverity>('info');
+
+  let collapsedFiles = $state<Record<string, boolean>>({});
+  let viewedFiles = $state<Record<string, boolean>>({});
+  let copiedPath = $state<string | null>(null);
+
+  function toggleCollapse(path: string) {
+    collapsedFiles = { ...collapsedFiles, [path]: !collapsedFiles[path] };
+  }
+
+  function toggleViewed(path: string) {
+    const nextViewed = !viewedFiles[path];
+    viewedFiles = { ...viewedFiles, [path]: nextViewed };
+    collapsedFiles = { ...collapsedFiles, [path]: nextViewed };
+  }
+
+  async function copyFilePath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      copiedPath = path;
+      setTimeout(() => {
+        if (copiedPath === path) copiedPath = null;
+      }, 1400);
+    } catch {
+      // ignore clipboard restriction
+    }
+  }
+
+  function diffstatBlocks(additions: number, deletions: number): Array<'add' | 'del' | 'neutral'> {
+    const total = additions + deletions;
+    if (total === 0) return ['neutral', 'neutral', 'neutral', 'neutral', 'neutral'];
+    const addBlocks = Math.round((additions / total) * 5);
+    const delBlocks = Math.min(5 - addBlocks, Math.round((deletions / total) * 5));
+    const blocks: Array<'add' | 'del' | 'neutral'> = [];
+    for (let i = 0; i < addBlocks; i += 1) blocks.push('add');
+    for (let i = 0; i < delBlocks; i += 1) blocks.push('del');
+    while (blocks.length < 5) blocks.push('neutral');
+    return blocks;
+  }
+
+  function fileChangeBadge(changeType: string): { letter: string; cls: string } {
+    switch (changeType) {
+      case 'added':
+        return { letter: 'A', cls: 'border-gh-success-border bg-gh-success-subtle text-gh-success' };
+      case 'deleted':
+        return { letter: 'D', cls: 'border-gh-danger-border bg-gh-danger-subtle text-gh-danger' };
+      case 'renamed':
+        return { letter: 'R', cls: 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent' };
+      default:
+        return { letter: 'M', cls: 'border-gh-attention-border bg-gh-attention-subtle text-gh-attention' };
+    }
+  }
 
   async function openLineComposer(filePath: string, line: ParsedDiffLine, hunkHeader: string) {
     const side: 'base' | 'head' = line.kind === 'del' ? 'base' : 'head';
@@ -104,71 +156,108 @@
   const unanchoredComments = $derived(
     comments.filter((c) => !c.file_path || c.line_start === null || c.line_start === undefined)
   );
+
+  const totalStats = $derived(
+    files.reduce(
+      (acc, f) => ({ additions: acc.additions + f.additions, deletions: acc.deletions + f.deletions }),
+      { additions: 0, deletions: 0 }
+    )
+  );
+
+  const viewedCount = $derived(files.filter((f) => viewedFiles[f.path]).length);
 </script>
 
 <div class="space-y-4" data-testid="diff-viewer">
-  <!-- General / unanchored Change Comments -->
-  <div class="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-        Change Comments ({comments.length}) · Anchored to <code class="font-mono text-sky-600 dark:text-sky-400">{jjChangeId}</code>
-      </h4>
-      <span class="font-mono text-[11px] text-slate-400">rev {shortID(revisionId, 10)}</span>
+  <!-- Change-level Conversation / General Comments (GitHub PR Comment Box) -->
+  <section class="gh-box overflow-hidden">
+    <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+      <div class="flex items-center gap-2 text-xs font-semibold text-gh-fg">
+        <Icons name="comment" size={14} class="text-gh-muted" />
+        <span>Change Comments</span>
+        <span class="gh-counter">{comments.length}</span>
+        <span class="hidden font-normal text-gh-muted sm:inline">
+          · anchored to <code class="rounded bg-gh-canvas px-1.5 py-0.5 font-mono text-[11px] text-gh-accent">{jjChangeId}</code>
+        </span>
+      </div>
+      <span class="font-mono text-[11px] text-gh-muted">rev {shortID(revisionId, 10)}</span>
     </div>
 
-    {#if unanchoredComments.length > 0}
-      <div class="mt-2.5 space-y-2">
-        {#each unanchoredComments as c (c.id)}
-          <div class="rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-950" data-testid="review-comment-item">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase {statusBadgeClasses(c.severity)}">
-                {c.severity}
-              </span>
-              <span class="rounded border px-1.5 py-0.5 text-[10px] uppercase {statusBadgeClasses(c.status)}">
-                {c.status}
-              </span>
-              <span class="font-mono text-[11px] text-slate-500">
-                {c.author_agent_id ? `agent:${shortID(c.author_agent_id)}` : `user:${shortID(c.author_user_id)}`}
-              </span>
-              <span class="text-[11px] text-slate-400">{formatUTC(c.created_at)}</span>
-            </div>
-            <p class="mt-1.5 whitespace-pre-wrap text-slate-800 dark:text-slate-200">{c.body_markdown}</p>
-          </div>
-        {/each}
+    <div class="p-3.5">
+      {#if unanchoredComments.length > 0}
+        <div class="mb-3 space-y-2.5">
+          {#each unanchoredComments as c (c.id)}
+            <article class="gh-box overflow-hidden text-xs" data-testid="review-comment-item">
+              <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono font-semibold text-gh-fg">
+                    {c.author_agent_id ? `agent:${shortID(c.author_agent_id)}` : `user:${shortID(c.author_user_id)}`}
+                  </span>
+                  <span class="gh-label border {statusBadgeClasses(c.severity)}">{c.severity}</span>
+                  <span class="gh-label border {statusBadgeClasses(c.status)}">{c.status}</span>
+                </div>
+                <span class="font-mono text-[11px] text-gh-muted">{formatUTC(c.created_at)}</span>
+              </div>
+              <p class="whitespace-pre-wrap px-3 py-2.5 text-gh-fg">{c.body_markdown}</p>
+            </article>
+          {/each}
+        </div>
+      {/if}
+
+      <form onsubmit={submitGeneralComment} class="flex flex-wrap items-center gap-2" data-testid="general-comment-form">
+        <select
+          bind:value={generalSeverity}
+          aria-label="General comment severity"
+          class="gh-input"
+        >
+          <option value="info">info</option>
+          <option value="suggestion">suggestion</option>
+          <option value="blocking">blocking</option>
+        </select>
+        <input
+          type="text"
+          bind:value={generalBody}
+          data-testid="general-comment-input"
+          placeholder="Leave a change-level review comment anchored to jj_change_id…"
+          class="gh-input min-w-[240px] flex-1"
+        />
+        <button
+          type="submit"
+          disabled={submittingComment || !generalBody.trim()}
+          data-testid="general-comment-submit"
+          class="gh-btn-primary"
+        >
+          Add Comment
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Files Changed Summary Bar -->
+  <div class="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs">
+    <div class="flex flex-wrap items-center gap-2 text-gh-muted">
+      <Icons name="file-diff" size={15} />
+      <span>
+        Showing <strong class="font-semibold text-gh-fg">{files.length} changed {files.length === 1 ? 'file' : 'files'}</strong>
+        with <strong class="font-mono font-semibold text-gh-success">+{totalStats.additions}</strong> additions
+        and <strong class="font-mono font-semibold text-gh-danger">-{totalStats.deletions}</strong> deletions.
+      </span>
+    </div>
+    {#if files.length > 0}
+      <div class="flex items-center gap-2 font-mono text-[11px] text-gh-muted">
+        <span>{viewedCount}/{files.length} viewed</span>
+        <div class="h-1.5 w-20 overflow-hidden rounded-full bg-gh-border-muted">
+          <div
+            class="h-full bg-gh-accent-emphasis transition-all"
+            style="width: {Math.round((viewedCount / files.length) * 100)}%"
+          ></div>
+        </div>
       </div>
     {/if}
-
-    <form onsubmit={submitGeneralComment} class="mt-3 flex flex-wrap items-center gap-2" data-testid="general-comment-form">
-      <select
-        bind:value={generalSeverity}
-        aria-label="General comment severity"
-        class="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-      >
-        <option value="info">info</option>
-        <option value="suggestion">suggestion</option>
-        <option value="blocking">blocking</option>
-      </select>
-      <input
-        type="text"
-        bind:value={generalBody}
-        data-testid="general-comment-input"
-        placeholder="Add a change-level review comment anchored to jj_change_id..."
-        class="min-w-[240px] flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-      />
-      <button
-        type="submit"
-        disabled={submittingComment || !generalBody.trim()}
-        data-testid="general-comment-submit"
-        class="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
-      >
-        Add Comment
-      </button>
-    </form>
   </div>
 
-  <!-- Per-file Unified Line Diffs -->
+  <!-- Per-file GitHub Unified Line Diffs -->
   {#if files.length === 0}
-    <div class="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
+    <div class="gh-box border-dashed p-8 text-center text-sm text-gh-muted">
       No file diff hunks available for this revision.
     </div>
   {:else}
@@ -178,193 +267,279 @@
         ...extractLineAttributionsFromRuns(agentRuns, file.path)
       ]}
       {@const hunks = parseUnifiedFileDiff(file.path, file.unified_diff, file.language, mergedAttrs)}
-      <section class="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" data-testid="diff-file-card">
-        <header class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/70">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase {statusBadgeClasses(file.change_type === 'deleted' ? 'failed' : file.change_type === 'added' ? 'passed' : 'open')}">
-              {file.change_type}
+      {@const badge = fileChangeBadge(file.change_type)}
+      {@const isCollapsed = Boolean(collapsedFiles[file.path])}
+      {@const isViewed = Boolean(viewedFiles[file.path])}
+      {@const blocks = diffstatBlocks(file.additions, file.deletions)}
+
+      <section class="gh-box overflow-hidden" data-testid="diff-file-card">
+        <header class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 {isCollapsed ? 'border-b-0 rounded-b-[5px]' : ''}">
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onclick={() => toggleCollapse(file.path)}
+              aria-label={isCollapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
+              class="inline-flex h-6 w-6 items-center justify-center rounded text-gh-muted hover:bg-gh-btn-hover hover:text-gh-fg"
+            >
+              <Icons name={isCollapsed ? 'chevron-right' : 'chevron-down'} size={14} />
+            </button>
+
+            <span
+              title={file.change_type}
+              class="inline-flex h-5 w-5 items-center justify-center rounded border font-mono text-[10px] font-bold uppercase {badge.cls}"
+            >
+              {badge.letter}
             </span>
-            <code class="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">{file.path}</code>
+
+            <code class="truncate font-mono text-xs font-semibold text-gh-fg">{file.path}</code>
+
+            <button
+              type="button"
+              onclick={() => copyFilePath(file.path)}
+              title="Copy file path"
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-gh-muted hover:bg-gh-btn-hover hover:text-gh-fg"
+            >
+              <Icons name="copy" size={12} />
+              {#if copiedPath === file.path}
+                <span class="text-gh-success">Copied</span>
+              {/if}
+            </button>
+
             {#if file.language}
-              <span class="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+              <span class="rounded border border-gh-border bg-gh-canvas px-1.5 py-0.5 font-mono text-[10px] text-gh-muted">
                 {file.language}
               </span>
             {/if}
+
             {#if file.truncated}
-              <span class="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+              <span class="gh-label border border-gh-attention-border bg-gh-attention-subtle text-gh-attention">
                 truncated
               </span>
             {/if}
           </div>
-          <div class="flex items-center gap-2 font-mono text-xs">
-            <span class="text-emerald-600 dark:text-emerald-400">+{file.additions}</span>
-            <span class="text-rose-600 dark:text-rose-400">-{file.deletions}</span>
+
+          <div class="flex items-center gap-3">
+            <!-- GitHub 5-square diffstat meter -->
+            <div class="flex items-center gap-1.5 font-mono text-xs" title="+{file.additions} additions, -{file.deletions} deletions">
+              <span class="font-semibold text-gh-success">+{file.additions}</span>
+              <span class="font-semibold text-gh-danger">-{file.deletions}</span>
+              <span class="hidden items-center gap-0.5 sm:inline-flex" aria-hidden="true">
+                {#each blocks as b, i (`${file.path}-blk-${i}`)}
+                  <span
+                    class="inline-block h-2 w-2 rounded-[1px] {b === 'add'
+                      ? 'bg-gh-success-emphasis'
+                      : b === 'del'
+                        ? 'bg-gh-danger-emphasis'
+                        : 'bg-gh-border'}"
+                  ></span>
+                {/each}
+              </span>
+            </div>
+
+            <label
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors {isViewed
+                ? 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent'
+                : 'border-gh-border bg-gh-canvas text-gh-muted hover:text-gh-fg'}"
+            >
+              <input
+                type="checkbox"
+                checked={isViewed}
+                onchange={() => toggleViewed(file.path)}
+                class="h-3 w-3 rounded border-gh-border accent-gh-accent-emphasis"
+              />
+              <span>Viewed</span>
+            </label>
           </div>
         </header>
 
-        {#if hunks.length === 0}
-          <div class="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">Binary file or empty unified diff.</div>
-        {:else}
-          <div class="overflow-x-auto font-mono text-[12px] leading-5">
-            <table class="w-full border-collapse">
-              <tbody>
-                {#each hunks as hunk, hIdx (`${file.path}-h-${hIdx}`)}
-                  <tr class="bg-slate-100/80 text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
-                    <td colspan="5" class="border-y border-slate-200 px-3 py-1 text-[11px] dark:border-slate-800">
-                      <span>{hunk.header}</span>
-                      <span class="ml-3 opacity-70">anchor:{hunk.hunkHash}</span>
-                    </td>
-                  </tr>
-
-                  {#each hunk.lines as line, lIdx (`${file.path}-${hIdx}-${lIdx}`)}
-                    {@const lineSide = line.kind === 'del' ? 'base' : 'head'}
-                    {@const lineNo = lineSide === 'base' ? line.oldLine : line.newLine}
-                    {@const composerKey = `${file.path}:${lineSide}:${lineNo ?? 0}`}
-                    {@const matchedComments = commentsForLine(file.path, line)}
-                    <tr
-                      class="group {line.kind === 'add'
-                        ? 'bg-emerald-500/10 dark:bg-emerald-500/10'
-                        : line.kind === 'del'
-                          ? 'bg-rose-500/10 dark:bg-rose-500/10'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}"
-                    >
-                      <!-- Add comment button -->
-                      <td class="w-7 select-none border-r border-slate-200/70 px-1 text-center align-top dark:border-slate-800">
-                        {#if line.kind !== 'meta' && lineNo !== null}
-                          <button
-                            type="button"
-                            data-testid="add-line-comment-btn"
-                            title="Add line comment at line {lineNo}"
-                            onclick={() => openLineComposer(file.path, line, hunk.header)}
-                            class="inline-flex h-4 w-4 items-center justify-center rounded bg-sky-600/10 text-[11px] font-bold text-sky-700 opacity-70 hover:bg-sky-600 hover:text-white group-hover:opacity-100 dark:text-sky-300"
-                          >
-                            +
-                          </button>
-                        {/if}
-                      </td>
-                      <!-- Old / New line numbers -->
-                      <td class="w-11 select-none px-2 text-right text-[11px] text-slate-400">
-                        {line.oldLine ?? ''}
-                      </td>
-                      <td class="w-11 select-none border-r border-slate-200/70 px-2 text-right text-[11px] text-slate-400 dark:border-slate-800">
-                        {line.newLine ?? ''}
-                      </td>
-                      <!-- Agent Trace AI Attribution Badge -->
-                      <td class="w-36 select-none border-r border-slate-200/70 px-2 py-0.5 align-top dark:border-slate-800">
-                        {#if line.attribution}
-                          <span
-                            data-testid="line-attribution-badge"
-                            title="Contributor: {line.attribution.contributor_type}{line.attribution.model_id ? ` | Model: ${line.attribution.model_id}` : ''}{line.attribution.agent_run_id ? ` | Run: ${line.attribution.agent_run_id}` : ''}"
-                            class="inline-flex items-center gap-1 rounded border px-1.5 py-0 text-[10px] font-medium {line.attribution.contributor_type === 'ai'
-                              ? 'border-violet-500/40 bg-violet-500/15 text-violet-700 dark:text-violet-300'
-                              : line.attribution.contributor_type === 'mixed'
-                                ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'}"
-                          >
-                            <span class="uppercase">{line.attribution.contributor_type}</span>
-                            {#if line.attribution.model_id}
-                              <span class="max-w-[85px] truncate opacity-80">
-                                {line.attribution.model_id.split('/').pop()}
-                              </span>
-                            {/if}
-                          </span>
-                        {/if}
-                      </td>
-                      <!-- Highlighted Code Content -->
-                      <td class="whitespace-pre px-3 py-0.5">
-                        <span
-                          class="mr-2 inline-block w-3 select-none {line.kind === 'add'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : line.kind === 'del'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-slate-400'}"
-                        >{line.prefix}</span><span>{@html line.highlightedHTML || '&nbsp;'}</span>
+        {#if !isCollapsed}
+          {#if hunks.length === 0}
+            <div class="px-4 py-3 text-xs text-gh-muted">Binary file or empty unified diff.</div>
+          {:else}
+            <div class="overflow-x-auto bg-gh-canvas font-mono text-[12px] leading-5">
+              <table class="w-full border-collapse">
+                <tbody>
+                  {#each hunks as hunk, hIdx (`${file.path}-h-${hIdx}`)}
+                    <tr class="bg-gh-diff-hunk text-gh-muted">
+                      <td colspan="5" class="border-y border-gh-border-muted px-3 py-1 text-[11px]">
+                        <span class="font-medium text-gh-fg/80">{hunk.header}</span>
+                        <span class="ml-3 text-[10px] opacity-75">anchor:{hunk.hunkHash}</span>
                       </td>
                     </tr>
 
-                    {#if matchedComments.length > 0}
-                      <tr>
-                        <td colspan="5" class="border-y border-slate-200 bg-slate-50/90 px-6 py-2 font-sans dark:border-slate-800 dark:bg-slate-950/80">
-                          <div class="space-y-2">
-                            {#each matchedComments as c (c.id)}
-                              <div class="rounded-md border border-slate-200 bg-white p-2.5 text-xs shadow-sm dark:border-slate-700 dark:bg-slate-900" data-testid="line-comment-card">
-                                <div class="flex flex-wrap items-center gap-2">
-                                  <span class="rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase {statusBadgeClasses(c.severity)}">
-                                    {c.severity}
-                                  </span>
-                                  <span class="rounded border px-1.5 py-0.5 text-[10px] uppercase {statusBadgeClasses(c.status)}">
-                                    {c.status}
-                                  </span>
-                                  <span class="font-mono text-[11px] text-slate-500">
-                                    line {c.line_start}{c.line_end && c.line_end !== c.line_start ? `-${c.line_end}` : ''} ({c.side ?? 'head'})
-                                  </span>
-                                  {#if c.anchor_hunk_hash}
-                                    <span class="font-mono text-[10px] text-slate-400">hunk:{shortID(c.anchor_hunk_hash, 16)}</span>
-                                  {/if}
-                                  <span class="text-[11px] text-slate-400">{formatUTC(c.created_at)}</span>
-                                </div>
-                                <p class="mt-1.5 whitespace-pre-wrap text-slate-800 dark:text-slate-200">{c.body_markdown}</p>
-                              </div>
-                            {/each}
-                          </div>
+                    {#each hunk.lines as line, lIdx (`${file.path}-${hIdx}-${lIdx}`)}
+                      {@const lineSide = line.kind === 'del' ? 'base' : 'head'}
+                      {@const lineNo = lineSide === 'base' ? line.oldLine : line.newLine}
+                      {@const composerKey = `${file.path}:${lineSide}:${lineNo ?? 0}`}
+                      {@const matchedComments = commentsForLine(file.path, line)}
+                      <tr
+                        class="group {line.kind === 'add'
+                          ? 'bg-gh-diff-add'
+                          : line.kind === 'del'
+                            ? 'bg-gh-diff-del'
+                            : 'hover:bg-gh-subtle/70'}"
+                      >
+                        <!-- GitHub-style blue hover + line comment button -->
+                        <td
+                          class="w-7 select-none px-1 text-center align-top {line.kind === 'add'
+                            ? 'bg-gh-diff-add-num'
+                            : line.kind === 'del'
+                              ? 'bg-gh-diff-del-num'
+                              : ''}"
+                        >
+                          {#if line.kind !== 'meta' && lineNo !== null}
+                            <button
+                              type="button"
+                              data-testid="add-line-comment-btn"
+                              title="Add line comment at line {lineNo}"
+                              onclick={() => openLineComposer(file.path, line, hunk.header)}
+                              class="inline-flex h-[18px] w-[18px] items-center justify-center rounded bg-gh-accent-emphasis text-[12px] font-bold text-gh-on-emphasis opacity-0 transition-opacity hover:opacity-100 focus:opacity-100 group-hover:opacity-100"
+                            >
+                              +
+                            </button>
+                          {/if}
                         </td>
-                      </tr>
-                    {/if}
 
-                    {#if activeComposerKey === composerKey}
-                      <tr>
-                        <td colspan="5" class="border-y border-sky-500/40 bg-sky-500/5 px-6 py-3 font-sans">
-                          <form onsubmit={submitLineComment} class="space-y-2" data-testid="comment-form">
-                            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                              <span class="font-medium text-slate-700 dark:text-slate-200">
-                                New Comment on <code class="font-mono text-sky-600 dark:text-sky-400">{composerFilePath}:{composerLineNo}</code> ({composerSide})
-                              </span>
-                              <span class="font-mono text-[11px] text-slate-400">
-                                jj_change_id={jjChangeId} · {composerHunkHash}
-                              </span>
-                            </div>
-                            <textarea
-                              rows="2"
-                              bind:value={composerBody}
-                              data-testid="comment-body-input"
-                              placeholder="Write line-anchored review feedback (Rebase-immune via jj_change_id + anchor_hunk_hash)..."
-                              class="w-full rounded-md border border-slate-300 bg-white p-2 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                            ></textarea>
-                            <div class="flex flex-wrap items-center gap-2">
-                              <select
-                                bind:value={composerSeverity}
-                                data-testid="comment-severity-select"
-                                class="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
-                              >
-                                <option value="info">info</option>
-                                <option value="suggestion">suggestion</option>
-                                <option value="blocking">blocking</option>
-                              </select>
-                              <button
-                                type="submit"
-                                disabled={submittingComment || !composerBody.trim()}
-                                data-testid="comment-submit-btn"
-                                class="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
-                              >
-                                Post Line Comment
-                              </button>
-                              <button
-                                type="button"
-                                onclick={() => (activeComposerKey = null)}
-                                class="rounded-md border border-slate-300 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </form>
+                        <!-- Old / New line numbers -->
+                        <td
+                          class="w-11 select-none px-2 text-right text-[11px] text-gh-muted {line.kind === 'add'
+                            ? 'bg-gh-diff-add-num'
+                            : line.kind === 'del'
+                              ? 'bg-gh-diff-del-num'
+                              : ''}"
+                        >
+                          {line.oldLine ?? ''}
+                        </td>
+                        <td
+                          class="w-11 select-none border-r border-gh-border-muted px-2 text-right text-[11px] text-gh-muted {line.kind === 'add'
+                            ? 'bg-gh-diff-add-num'
+                            : line.kind === 'del'
+                              ? 'bg-gh-diff-del-num'
+                              : ''}"
+                        >
+                          {line.newLine ?? ''}
+                        </td>
+
+                        <!-- Agent Trace AI Attribution Column -->
+                        <td class="w-36 select-none border-r border-gh-border-muted px-2 py-0.5 align-top">
+                          {#if line.attribution}
+                            <span
+                              data-testid="line-attribution-badge"
+                              title="Contributor: {line.attribution.contributor_type}{line.attribution.model_id ? ` | Model: ${line.attribution.model_id}` : ''}{line.attribution.agent_run_id ? ` | Run: ${line.attribution.agent_run_id}` : ''}"
+                              class="inline-flex items-center gap-1 rounded-full border px-1.5 py-0 text-[10px] font-semibold {line.attribution.contributor_type === 'ai'
+                                ? 'border-gh-done-border bg-gh-done-subtle text-gh-done'
+                                : line.attribution.contributor_type === 'mixed'
+                                  ? 'border-gh-attention-border bg-gh-attention-subtle text-gh-attention'
+                                  : 'border-gh-success-border bg-gh-success-subtle text-gh-success'}"
+                            >
+                              <span class="uppercase">{line.attribution.contributor_type}</span>
+                              {#if line.attribution.model_id}
+                                <span class="max-w-[82px] truncate font-normal opacity-90">
+                                  {line.attribution.model_id.split('/').pop()}
+                                </span>
+                              {/if}
+                            </span>
+                          {/if}
+                        </td>
+
+                        <!-- Highlighted Code Content -->
+                        <td class="whitespace-pre px-3 py-0.5 text-gh-fg">
+                          <span
+                            class="mr-2 inline-block w-3 select-none font-semibold {line.kind === 'add'
+                              ? 'text-gh-success'
+                              : line.kind === 'del'
+                                ? 'text-gh-danger'
+                                : 'text-gh-muted/60'}"
+                          >{line.prefix}</span><span>{@html line.highlightedHTML || '&nbsp;'}</span>
                         </td>
                       </tr>
-                    {/if}
+
+                      {#if matchedComments.length > 0}
+                        <tr>
+                          <td colspan="5" class="border-y border-gh-border bg-gh-subtle px-5 py-3 font-sans">
+                            <div class="space-y-2.5">
+                              {#each matchedComments as c (c.id)}
+                                <article class="gh-box overflow-hidden text-xs" data-testid="line-comment-card">
+                                  <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                      <span class="gh-label border {statusBadgeClasses(c.severity)}">{c.severity}</span>
+                                      <span class="gh-label border {statusBadgeClasses(c.status)}">{c.status}</span>
+                                      <span class="font-mono text-[11px] text-gh-muted">
+                                        line {c.line_start}{c.line_end && c.line_end !== c.line_start ? `-${c.line_end}` : ''} ({c.side ?? 'head'})
+                                      </span>
+                                      {#if c.anchor_hunk_hash}
+                                        <span class="font-mono text-[10px] text-gh-muted">hunk:{shortID(c.anchor_hunk_hash, 16)}</span>
+                                      {/if}
+                                    </div>
+                                    <span class="font-mono text-[11px] text-gh-muted">{formatUTC(c.created_at)}</span>
+                                  </div>
+                                  <p class="whitespace-pre-wrap px-3 py-2.5 text-gh-fg">{c.body_markdown}</p>
+                                </article>
+                              {/each}
+                            </div>
+                          </td>
+                        </tr>
+                      {/if}
+
+                      {#if activeComposerKey === composerKey}
+                        <tr>
+                          <td colspan="5" class="border-y border-gh-accent-border bg-gh-subtle px-5 py-3 font-sans">
+                            <form onsubmit={submitLineComment} class="gh-box overflow-hidden" data-testid="comment-form">
+                              <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                                <span class="font-semibold text-gh-fg">
+                                  Commenting on <code class="font-mono text-gh-accent">{composerFilePath}:{composerLineNo}</code> ({composerSide})
+                                </span>
+                                <span class="font-mono text-[11px] text-gh-muted">
+                                  jj_change_id={jjChangeId} · {composerHunkHash}
+                                </span>
+                              </div>
+                              <div class="space-y-2.5 p-3">
+                                <textarea
+                                  rows="3"
+                                  bind:value={composerBody}
+                                  data-testid="comment-body-input"
+                                  placeholder="Write line-anchored review feedback (rebase-immune via jj_change_id + anchor_hunk_hash)…"
+                                  class="gh-input w-full"
+                                ></textarea>
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                  <select
+                                    bind:value={composerSeverity}
+                                    data-testid="comment-severity-select"
+                                    class="gh-input"
+                                  >
+                                    <option value="info">info</option>
+                                    <option value="suggestion">suggestion</option>
+                                    <option value="blocking">blocking</option>
+                                  </select>
+                                  <div class="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onclick={() => (activeComposerKey = null)}
+                                      class="gh-btn"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="submit"
+                                      disabled={submittingComment || !composerBody.trim()}
+                                      data-testid="comment-submit-btn"
+                                      class="gh-btn-primary"
+                                    >
+                                      Add review comment
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            </form>
+                          </td>
+                        </tr>
+                      {/if}
+                    {/each}
                   {/each}
-                {/each}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+          {/if}
         {/if}
       </section>
     {/each}

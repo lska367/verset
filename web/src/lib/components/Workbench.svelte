@@ -10,6 +10,7 @@
     Repository
   } from '../types';
   import * as api from '../api';
+  import Icons from './Icons.svelte';
   import TopBar, { type ActiveTab } from './TopBar.svelte';
   import StackReviewWorkbench from './StackReviewWorkbench.svelte';
   import IntentsPanel from './IntentsPanel.svelte';
@@ -17,7 +18,7 @@
   import AuditPanel from './AuditPanel.svelte';
 
   let activeTab = $state<ActiveTab>('stacks');
-  let theme = $state<'dark' | 'light'>('dark');
+  let theme = $state<'dark' | 'light'>('light');
   let patValue = $state('');
 
   let healthz = $state<HealthzResponse | null>(null);
@@ -45,6 +46,13 @@
   const selectedRepo = $derived<Repository | null>(
     repositories.find((r) => `${r.owner_slug}/${r.name}` === selectedRepoSlug) ?? null
   );
+
+  const tabCounts = $derived({
+    stacks: stacks.filter((s) => s.status === 'open' || s.status === 'merging').length || stacks.length,
+    intents: intents.filter((i) => i.status !== 'completed' && i.status !== 'abandoned').length || intents.length,
+    tokens: tokens.filter((t) => !t.revoked_at).length,
+    audit: auditEvents.length
+  });
 
   function notify(kind: 'success' | 'error', message: string) {
     banner = { kind, message };
@@ -284,11 +292,12 @@
   });
 </script>
 
-<div class="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+<div class="min-h-screen bg-gh-canvas text-gh-fg">
   <TopBar
     {activeTab}
     onTabChange={(tab) => (activeTab = tab)}
     {repositories}
+    {selectedRepo}
     {selectedRepoSlug}
     onSelectRepo={handleSelectRepo}
     onRefreshAll={() => void refreshAll()}
@@ -300,30 +309,37 @@
     onRefreshHealthz={() => void refreshHealthz()}
     {theme}
     onToggleTheme={toggleTheme}
+    counts={tabCounts}
   />
 
-  <div class="mx-auto max-w-[1600px] px-4 py-4">
+  <div class="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
     {#if banner}
       <div
         data-testid="status-banner"
-        class="mb-4 flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs {banner.kind === 'error'
-          ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-          : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'}"
+        role="status"
+        class="mb-4 flex items-center justify-between gap-3 rounded-md border px-4 py-2.5 text-xs {banner.kind === 'error'
+          ? 'border-gh-danger-border bg-gh-danger-subtle text-gh-danger'
+          : 'border-gh-success-border bg-gh-success-subtle text-gh-success'}"
       >
-        <span>{banner.message}</span>
+        <div class="flex items-center gap-2 font-medium">
+          <Icons name={banner.kind === 'error' ? 'x-circle' : 'check-circle'} size={15} />
+          <span>{banner.message}</span>
+        </div>
         <button
           type="button"
           onclick={() => (banner = null)}
-          class="rounded px-2 py-0.5 font-medium opacity-75 hover:opacity-100"
+          aria-label="Dismiss message"
+          class="inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium opacity-80 transition-opacity hover:opacity-100"
         >
-          Dismiss
+          <Icons name="x" size={13} />
+          <span>Dismiss</span>
         </button>
       </div>
     {/if}
 
     {#if loadingRepoData && !selectedRepo}
-      <div class="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
-        Loading Verset workspace...
+      <div class="gh-box p-10 text-center text-sm text-gh-muted">
+        Loading Verset workspace…
       </div>
     {:else if activeTab === 'repos'}
       <RepoTokenPanel
@@ -342,19 +358,25 @@
         onNotify={notify}
       />
     {:else if !selectedRepo}
-      <div class="rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900" data-testid="empty-repo-state">
-        <h2 class="text-base font-semibold text-slate-900 dark:text-white">No Repository Selected</h2>
-        <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Configure your Human PAT (<code class="font-mono">vsp_...</code>) above or create a repository in the Repos, Mirror &amp; Tokens tab.
+      <div class="gh-box mx-auto max-w-xl p-10 text-center" data-testid="empty-repo-state">
+        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-gh-border bg-gh-subtle text-gh-muted">
+          <Icons name="repo" size={22} />
+        </div>
+        <h2 class="mt-4 text-base font-semibold text-gh-fg">No repository selected</h2>
+        <p class="mt-1.5 text-xs leading-relaxed text-gh-muted">
+          Configure your Human PAT (<code class="rounded border border-gh-border bg-gh-subtle px-1.5 py-0.5 font-mono text-gh-fg">vsp_…</code>) in the header above or initialize a repository in Settings &amp; Tokens.
         </p>
-        <button
-          type="button"
-          data-testid="goto-repos-tab-btn"
-          onclick={() => (activeTab = 'repos')}
-          class="mt-4 rounded-md bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
-        >
-          Open Repos, Mirror &amp; Tokens
-        </button>
+        <div class="mt-5 flex justify-center">
+          <button
+            type="button"
+            data-testid="goto-repos-tab-btn"
+            onclick={() => (activeTab = 'repos')}
+            class="gh-btn-primary"
+          >
+            <Icons name="plus" size={14} />
+            <span>Open Settings &amp; Tokens</span>
+          </button>
+        </div>
       </div>
     {:else if activeTab === 'stacks'}
       <StackReviewWorkbench

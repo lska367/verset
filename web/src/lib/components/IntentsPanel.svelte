@@ -7,7 +7,15 @@
     PlanDecisionValue
   } from '../types';
   import * as api from '../api';
-  import { formatUTC, parseAcceptanceCriteria, parseStructuredPlan, shortID, statusBadgeClasses } from '../format';
+  import {
+    formatUTC,
+    parseAcceptanceCriteria,
+    parseStructuredPlan,
+    shortID,
+    solidStatePillClasses,
+    statusBadgeClasses
+  } from '../format';
+  import Icons from './Icons.svelte';
 
   interface Props {
     owner: string;
@@ -42,7 +50,7 @@
   let newAgentId = $state('');
   let creatingIntent = $state(false);
 
-  // Manual Propose Plan drawer (helpful for testing/human-in-the-loop planning)
+  // Manual Propose Plan drawer
   let showProposePlan = $state(false);
   let planSummary = $state('');
   let planStepTitle = $state('');
@@ -181,18 +189,22 @@
   }
 </script>
 
-<div class="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="intents-workbench">
-  <!-- Left List + New Intent Trigger -->
+<div class="grid grid-cols-1 gap-5 lg:grid-cols-12" data-testid="intents-workbench">
+  <!-- Left Rail: GitHub Issues-style Intents List -->
   <aside class="space-y-4 lg:col-span-4 xl:col-span-3">
-    <section class="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold text-slate-900 dark:text-white">Intents</h2>
+    <section class="gh-box overflow-hidden">
+      <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+        <div class="flex items-center gap-2 text-xs font-semibold text-gh-fg">
+          <Icons name="checklist" size={14} class="text-gh-success" />
+          <span>Intents</span>
+          <span class="gh-counter">{filteredIntents.length}</span>
+        </div>
         <div class="flex items-center gap-1.5">
           <select
             bind:value={statusFilter}
             data-testid="intent-status-filter"
             aria-label="Filter intents by status"
-            class="rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+            class="gh-input py-0.5 text-[11px]"
           >
             <option value="">All</option>
             <option value="draft">draft</option>
@@ -206,42 +218,48 @@
             type="button"
             data-testid="toggle-create-intent-btn"
             onclick={() => (showCreateForm = !showCreateForm)}
-            class="rounded bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-500"
+            class="gh-btn-primary py-1"
           >
-            {showCreateForm ? 'Close' : '+ New'}
+            <Icons name={showCreateForm ? 'x' : 'plus'} size={13} />
+            <span>{showCreateForm ? 'Close' : 'New'}</span>
           </button>
         </div>
       </div>
 
       {#if showCreateForm}
-        <form onsubmit={handleCreateIntent} class="mt-3 space-y-2 rounded-md border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950" data-testid="create-intent-form">
+        <form
+          onsubmit={handleCreateIntent}
+          class="space-y-2.5 border-b border-gh-border bg-gh-subtle p-3"
+          data-testid="create-intent-form"
+        >
+          <div class="text-xs font-semibold text-gh-fg">Create Intent Specification</div>
           <input
             type="text"
             required
             bind:value={newTitle}
             data-testid="create-intent-title"
             placeholder="Intent title (e.g. Harden auth token TTL)"
-            class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+            class="gh-input w-full"
           />
           <textarea
             rows="3"
             bind:value={newSpec}
             data-testid="create-intent-spec"
-            placeholder="Spec markdown..."
-            class="w-full rounded border border-slate-300 bg-white p-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+            placeholder="Specification markdown…"
+            class="gh-input w-full"
           ></textarea>
           <textarea
             rows="2"
             bind:value={newCriteriaText}
             data-testid="create-intent-criteria"
-            placeholder="Acceptance criteria (one per line)..."
-            class="w-full rounded border border-slate-300 bg-white p-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+            placeholder="Acceptance criteria (one per line)…"
+            class="gh-input w-full"
           ></textarea>
           <select
             bind:value={newAgentId}
             data-testid="create-intent-agent"
             aria-label="Assigned agent"
-            class="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+            class="gh-input w-full"
           >
             <option value="">Unassigned / Local Human</option>
             {#each agents as ag (ag.id)}
@@ -252,17 +270,17 @@
             type="submit"
             disabled={creatingIntent || !newTitle.trim()}
             data-testid="create-intent-submit"
-            class="w-full rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            class="gh-btn-primary w-full"
           >
-            {creatingIntent ? 'Creating...' : 'Create Intent'}
+            {creatingIntent ? 'Creating…' : 'Create Intent'}
           </button>
         </form>
       {/if}
 
-      <div class="mt-2.5 space-y-2" data-testid="intent-list">
+      <div class="divide-y divide-gh-border-muted" data-testid="intent-list">
         {#if filteredIntents.length === 0}
-          <div class="rounded-md border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500 dark:border-slate-700">
-            No Intents matching filter in {owner}/{repo}.
+          <div class="p-6 text-center text-xs text-gh-muted">
+            No Intents matching filter in <code class="font-mono">{owner}/{repo}</code>.
           </div>
         {:else}
           {#each filteredIntents as item (item.id)}
@@ -271,26 +289,40 @@
               type="button"
               data-testid="intent-item-{item.id}"
               onclick={() => (selectedIntentId = item.id)}
-              class="w-full rounded-md border p-2.5 text-left transition-colors {isSelected
-                ? 'border-sky-500 bg-sky-500/10'
-                : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:bg-slate-800/70'}"
+              class="block w-full border-l-2 px-3 py-2.5 text-left transition-colors {isSelected
+                ? 'border-l-gh-accent-emphasis bg-gh-accent-subtle/60'
+                : 'border-l-transparent bg-gh-canvas hover:bg-gh-subtle'}"
             >
-              <div class="flex items-center justify-between gap-1.5">
-                <span class="font-mono text-[11px] text-slate-500">#{item.sequence_no} · v{item.plan_version}</span>
-                <span class="rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase {statusBadgeClasses(item.status)}">
-                  {item.status}
+              <div class="flex items-start gap-2">
+                <span class="mt-0.5 shrink-0">
+                  {#if item.status === 'completed'}
+                    <Icons name="check-circle" size={14} class="text-gh-done" />
+                  {:else if item.status === 'abandoned'}
+                    <Icons name="x-circle" size={14} class="text-gh-danger" />
+                  {:else if item.status === 'plan_pending'}
+                    <Icons name="alert" size={14} class="text-gh-attention" />
+                  {:else}
+                    <Icons name="checklist" size={14} class="text-gh-success" />
+                  {/if}
                 </span>
-              </div>
-              <div class="mt-1 truncate text-xs font-semibold text-slate-900 dark:text-slate-100">{item.title}</div>
-              <div class="mt-1 flex flex-wrap gap-1 text-[10px]">
-                <span class="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {item.origin_kind}
-                </span>
-                {#if item.is_tainted}
-                  <span class="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
-                    untrusted_external
-                  </span>
-                {/if}
+                <div class="min-w-0 flex-1">
+                  <div class="truncate text-xs font-semibold text-gh-fg">{item.title}</div>
+                  <div class="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-gh-muted">
+                    <span>#{item.sequence_no}</span>
+                    <span>v{item.plan_version}</span>
+                    <span class="rounded border border-gh-border bg-gh-subtle px-1 py-0 text-[10px]">{item.origin_kind}</span>
+                  </div>
+                  <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span class="gh-label border uppercase {statusBadgeClasses(item.status)}">
+                      {item.status}
+                    </span>
+                    {#if item.is_tainted}
+                      <span class="gh-label border border-gh-attention-border bg-gh-attention-subtle text-gh-attention">
+                        untrusted_external
+                      </span>
+                    {/if}
+                  </div>
+                </div>
               </div>
             </button>
           {/each}
@@ -299,35 +331,40 @@
     </section>
   </aside>
 
-  <!-- Right Pane: Spec, Structured Plan & HITL-1 Plan Gate -->
-  <main class="space-y-4 lg:col-span-8 xl:col-span-9">
+  <!-- Right Pane: GitHub Issue Detail + Structured Plan + HITL-1 Plan Gate -->
+  <main class="space-y-5 lg:col-span-8 xl:col-span-9">
     {#if !activeIntent}
-      <div class="rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-        Create or select an Intent to review its specification, structured change plan, and HITL-1 Plan Gate approval.
+      <div class="gh-box border-dashed p-10 text-center text-sm text-gh-muted">
+        Create or select an Intent on the left to review its specification, structured implementation plan, and HITL-1 Plan Gate approval.
       </div>
     {:else}
-      <section class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900" data-testid="intent-detail">
+      <!-- GitHub Issue-style Title Header -->
+      <section class="border-b border-gh-border pb-4" data-testid="intent-detail">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono text-xs text-slate-500">Intent #{activeIntent.sequence_no}</span>
-              <h2 class="text-base font-semibold text-slate-900 dark:text-white">{activeIntent.title}</h2>
-              <span data-testid="intent-status-badge" class="rounded border px-2 py-0.5 text-xs font-semibold uppercase {statusBadgeClasses(activeIntent.status)}">
+            <h1 class="text-2xl font-semibold tracking-tight text-gh-fg">
+              {activeIntent.title}
+              <span class="ml-1.5 font-normal text-gh-muted">#{activeIntent.sequence_no}</span>
+            </h1>
+
+            <div class="mt-2.5 flex flex-wrap items-center gap-2.5 text-xs text-gh-muted">
+              <span
+                data-testid="intent-status-badge"
+                class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold uppercase {solidStatePillClasses(activeIntent.status)}"
+              >
                 {activeIntent.status}
               </span>
               {#if activeIntent.is_tainted}
-                <span class="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                <span class="gh-label border border-gh-attention-border bg-gh-attention-subtle text-gh-attention">
+                  <Icons name="shield-alert" size={12} />
                   untrusted_external (Tainted)
                 </span>
               {/if}
-            </div>
-            <div class="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-slate-500">
-              <span>id:{activeIntent.id}</span>
-              <span>plan_version:{activeIntent.plan_version}</span>
+              <span class="font-mono text-[11px]">plan_version:{activeIntent.plan_version}</span>
               {#if activeIntent.plan_digest_sha256}
-                <span>digest:{shortID(activeIntent.plan_digest_sha256, 12)}</span>
+                <span class="font-mono text-[11px]">digest:{shortID(activeIntent.plan_digest_sha256, 12)}</span>
               {/if}
-              <span>updated:{formatUTC(activeIntent.updated_at)}</span>
+              <span class="font-mono text-[11px]">updated:{formatUTC(activeIntent.updated_at)}</span>
             </div>
           </div>
 
@@ -336,189 +373,230 @@
               type="button"
               data-testid="toggle-propose-plan-btn"
               onclick={() => (showProposePlan = !showProposePlan)}
-              class="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+              class="gh-btn"
             >
-              {showProposePlan ? 'Hide Plan Editor' : 'Propose / Revise Plan'}
+              <Icons name={showProposePlan ? 'x' : 'plus'} size={13} class="text-gh-muted" />
+              <span>{showProposePlan ? 'Hide Plan Editor' : 'Propose / Revise Plan'}</span>
             </button>
           {/if}
         </div>
 
-        <!-- Spec Markdown -->
-        <div class="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Spec Markdown</div>
-          <pre class="mt-1.5 whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-800 dark:text-slate-200">{activeIntent.spec_markdown || '(empty spec)'}</pre>
+        {#if showProposePlan}
+          <form
+            onsubmit={handleProposePlan}
+            class="gh-box mt-4 overflow-hidden"
+            data-testid="propose-plan-form"
+          >
+            <div class="gh-box-header px-4 py-2 text-xs font-semibold text-gh-fg">
+              Propose Structured Plan (transitions Intent → <code class="font-mono text-gh-attention">plan_pending</code>)
+            </div>
+            <div class="space-y-2.5 p-4">
+              <textarea
+                rows="2"
+                required
+                bind:value={planSummary}
+                data-testid="propose-plan-summary"
+                placeholder="Plan summary (min 10 chars)…"
+                class="gh-input w-full"
+              ></textarea>
+              <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
+                <input
+                  type="text"
+                  bind:value={planStepTitle}
+                  placeholder="Step #1 title"
+                  class="gh-input"
+                />
+                <input
+                  type="text"
+                  bind:value={planStepFiles}
+                  placeholder="Step #1 files (comma-separated, e.g. internal/auth/token.go)"
+                  class="gh-input font-mono"
+                />
+              </div>
+              <input
+                type="text"
+                bind:value={planStepRationale}
+                placeholder="Step #1 rationale"
+                class="gh-input w-full"
+              />
+              <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
+                <textarea
+                  rows="2"
+                  bind:value={planGlobsText}
+                  placeholder="Requested target_path_globs (e.g. internal/auth/**)"
+                  class="gh-input font-mono"
+                ></textarea>
+                <textarea
+                  rows="2"
+                  bind:value={planCommandsText}
+                  placeholder="Verification commands (one per line)"
+                  class="gh-input font-mono"
+                ></textarea>
+              </div>
+              <div class="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={proposingPlan}
+                  data-testid="propose-plan-submit"
+                  class="gh-btn-primary"
+                >
+                  {proposingPlan ? 'Submitting Plan…' : 'Submit Plan for HITL-1'}
+                </button>
+              </div>
+            </div>
+          </form>
+        {/if}
+      </section>
+
+      <!-- Specification Box (GitHub Issue Body) -->
+      <section class="gh-box overflow-hidden">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
+          <div class="flex items-center gap-2 font-semibold text-gh-fg">
+            <Icons name="book" size={14} class="text-gh-muted" />
+            <span>Specification</span>
+            <span class="rounded border border-gh-border bg-gh-canvas px-1.5 py-0.5 font-mono text-[10px] font-normal text-gh-muted">
+              {activeIntent.origin_kind}
+            </span>
+          </div>
+          <span class="font-mono text-[11px] text-gh-muted">id:{shortID(activeIntent.id, 14)}</span>
+        </div>
+        <div class="p-4">
+          <pre class="whitespace-pre-wrap font-sans text-sm leading-relaxed text-gh-fg">{activeIntent.spec_markdown || '(empty specification)'}</pre>
           {#if activeCriteria.length > 0}
-            <div class="mt-3 border-t border-slate-200 pt-2 dark:border-slate-800">
-              <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Acceptance Criteria</div>
-              <ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs text-slate-700 dark:text-slate-300">
+            <div class="mt-4 border-t border-gh-border-muted pt-3">
+              <div class="text-xs font-semibold text-gh-fg">Acceptance Criteria</div>
+              <ul class="mt-2 space-y-1.5 text-xs text-gh-fg">
                 {#each activeCriteria as criterion (criterion)}
-                  <li>{criterion}</li>
+                  <li class="flex items-start gap-2">
+                    <Icons name="check-circle" size={14} class="mt-0.5 text-gh-muted" />
+                    <span>{criterion}</span>
+                  </li>
                 {/each}
               </ul>
             </div>
           {/if}
         </div>
-
-        {#if showProposePlan}
-          <form onsubmit={handleProposePlan} class="mt-4 space-y-2.5 rounded-md border border-sky-500/40 bg-sky-500/5 p-3" data-testid="propose-plan-form">
-            <div class="text-xs font-semibold text-slate-900 dark:text-white">Propose Structured Plan (→ plan_pending)</div>
-            <textarea
-              rows="2"
-              required
-              bind:value={planSummary}
-              data-testid="propose-plan-summary"
-              placeholder="Plan summary (min 10 chars)..."
-              class="w-full rounded border border-slate-300 bg-white p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
-            ></textarea>
-            <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
-              <input
-                type="text"
-                bind:value={planStepTitle}
-                placeholder="Step #1 title"
-                class="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
-              <input
-                type="text"
-                bind:value={planStepFiles}
-                placeholder="Step #1 files (comma-separated, e.g. internal/auth/token.go)"
-                class="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
-            </div>
-            <input
-              type="text"
-              bind:value={planStepRationale}
-              placeholder="Step #1 rationale"
-              class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-            />
-            <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
-              <textarea
-                rows="2"
-                bind:value={planGlobsText}
-                placeholder="Requested target_path_globs (e.g. internal/auth/**)"
-                class="rounded border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-              ></textarea>
-              <textarea
-                rows="2"
-                bind:value={planCommandsText}
-                placeholder="Verification commands (one per line)"
-                class="rounded border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-              ></textarea>
-            </div>
-            <button
-              type="submit"
-              disabled={proposingPlan}
-              data-testid="propose-plan-submit"
-              class="rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-            >
-              {proposingPlan ? 'Submitting Plan...' : 'Submit Plan for HITL-1'}
-            </button>
-          </form>
-        {/if}
       </section>
 
-      <!-- Structured Plan View -->
+      <!-- Structured Implementation Plan Box -->
       {#if activePlan && (activeIntent.plan_version > 0 || activePlan.summary || (activePlan.planned_changes?.length ?? 0) > 0)}
-        <section class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900" data-testid="structured-plan-view">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
-            Structured Implementation Plan (v{activeIntent.plan_version})
-          </h3>
-          {#if activePlan.summary}
-            <p class="mt-2 whitespace-pre-wrap text-xs text-slate-700 dark:text-slate-300">{activePlan.summary}</p>
-          {/if}
+        <section class="gh-box overflow-hidden" data-testid="structured-plan-view">
+          <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
+            <div class="flex items-center gap-2 font-semibold text-gh-fg">
+              <Icons name="sparkle" size={14} class="text-gh-done" />
+              <span>Structured Implementation Plan</span>
+              <span class="gh-counter">v{activeIntent.plan_version}</span>
+            </div>
+            {#if activeIntent.plan_digest_sha256}
+              <span class="font-mono text-[11px] text-gh-muted">sha256:{shortID(activeIntent.plan_digest_sha256, 12)}</span>
+            {/if}
+          </div>
 
-          {#if activePlan.planned_changes && activePlan.planned_changes.length > 0}
-            <div class="mt-3 space-y-2">
-              {#each activePlan.planned_changes as step (step.order)}
-                <div class="rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/70">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="rounded bg-sky-600/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300">
-                      Step {step.order}
-                    </span>
-                    <span class="font-semibold text-slate-900 dark:text-white">{step.title}</span>
-                    {#if step.depends_on_orders && step.depends_on_orders.length > 0}
-                      <span class="font-mono text-[11px] text-slate-400">
-                        depends_on: {step.depends_on_orders.join(', ')}
+          <div class="space-y-4 p-4">
+            {#if activePlan.summary}
+              <p class="whitespace-pre-wrap text-sm leading-relaxed text-gh-fg">{activePlan.summary}</p>
+            {/if}
+
+            {#if activePlan.planned_changes && activePlan.planned_changes.length > 0}
+              <div class="divide-y divide-gh-border-muted rounded-md border border-gh-border">
+                {#each activePlan.planned_changes as step (step.order)}
+                  <div class="p-3 text-xs">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="rounded border border-gh-accent-border bg-gh-accent-subtle px-1.5 py-0.5 font-mono text-[11px] font-semibold text-gh-accent">
+                        Step {step.order}
                       </span>
-                    {/if}
+                      <span class="font-semibold text-gh-fg">{step.title}</span>
+                      {#if step.depends_on_orders && step.depends_on_orders.length > 0}
+                        <span class="font-mono text-[11px] text-gh-muted">
+                          depends_on: {step.depends_on_orders.join(', ')}
+                        </span>
+                      {/if}
+                    </div>
+                    <p class="mt-1.5 text-gh-muted">{step.rationale}</p>
+                    <div class="mt-2 flex flex-wrap gap-1.5">
+                      {#each step.files ?? [] as f (f)}
+                        <code class="rounded border border-gh-border bg-gh-subtle px-1.5 py-0.5 font-mono text-[11px] text-gh-fg">{f}</code>
+                      {/each}
+                    </div>
                   </div>
-                  <p class="mt-1 text-slate-600 dark:text-slate-300">{step.rationale}</p>
-                  <div class="mt-1.5 flex flex-wrap gap-1.5">
-                    {#each step.files ?? [] as f (f)}
-                      <code class="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-800 dark:bg-slate-800 dark:text-slate-200">{f}</code>
-                    {/each}
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {/if}
-
-          <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div class="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Requested Target Path Globs</div>
-              <div class="mt-1.5 flex flex-wrap gap-1.5">
-                {#if (activePlan.target_path_globs?.length ?? 0) === 0}
-                  <span class="text-xs text-slate-400">None specified</span>
-                {:else}
-                  {#each activePlan.target_path_globs ?? [] as g (g)}
-                    <code class="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[11px] text-sky-700 dark:text-sky-300">{g}</code>
-                  {/each}
-                {/if}
+                {/each}
               </div>
-            </div>
-            <div class="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Test Strategy Commands</div>
-              <div class="mt-1.5 space-y-1 font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                {#if (activePlan.test_strategy?.commands?.length ?? 0) === 0}
-                  <span class="font-sans text-xs text-slate-400">None specified</span>
-                {:else}
-                  {#each activePlan.test_strategy?.commands ?? [] as cmd (cmd)}
-                    <div>$ {cmd}</div>
-                  {/each}
-                {/if}
+            {/if}
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div class="rounded-md border border-gh-border-muted bg-gh-subtle/60 p-3">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-gh-muted">Requested Target Path Globs</div>
+                <div class="mt-2 flex flex-wrap gap-1.5">
+                  {#if (activePlan.target_path_globs?.length ?? 0) === 0}
+                    <span class="text-xs text-gh-muted">None specified</span>
+                  {:else}
+                    {#each activePlan.target_path_globs ?? [] as g (g)}
+                      <code class="rounded border border-gh-accent-border bg-gh-accent-subtle px-1.5 py-0.5 font-mono text-[11px] text-gh-accent">{g}</code>
+                    {/each}
+                  {/if}
+                </div>
+              </div>
+              <div class="rounded-md border border-gh-border-muted bg-gh-subtle/60 p-3">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-gh-muted">Test Strategy Commands</div>
+                <div class="mt-2 space-y-1 font-mono text-[11px] text-gh-fg">
+                  {#if (activePlan.test_strategy?.commands?.length ?? 0) === 0}
+                    <span class="font-sans text-xs text-gh-muted">None specified</span>
+                  {:else}
+                    {#each activePlan.test_strategy?.commands ?? [] as cmd (cmd)}
+                      <div>$ {cmd}</div>
+                    {/each}
+                  {/if}
+                </div>
               </div>
             </div>
           </div>
         </section>
       {/if}
 
-      <!-- HITL-1 Human-Only Plan Gate Decision Panel -->
-      <section class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900" data-testid="plan-gate-panel">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">HITL-1 Plan Gate (Human-Only)</h3>
-          <span class="text-xs text-slate-500">
-            Requires status <code class="font-mono">plan_pending</code> (current: <code class="font-mono">{activeIntent.status}</code>)
+      <!-- Human-Only HITL-1 Plan Gate Approval Box -->
+      <section class="gh-box overflow-hidden" data-testid="plan-gate-panel">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
+          <div class="flex items-center gap-2 font-semibold text-gh-fg">
+            <Icons name="shield-check" size={15} class="text-gh-success" />
+            <span>HITL-1 Plan Gate (Human-Only)</span>
+          </div>
+          <span class="text-gh-muted">
+            Requires <code class="font-mono text-gh-fg">plan_pending</code> · current: <code class="font-mono text-gh-fg">{activeIntent.status}</code>
           </span>
         </div>
 
-        <div class="mt-3 space-y-3">
+        <div class="space-y-3.5 p-4">
           <textarea
             rows="2"
             bind:value={decisionComment}
             data-testid="plan-decision-comment"
-            placeholder="Approval note or revision feedback for the agent..."
-            class="w-full rounded-md border border-slate-300 bg-white p-2.5 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            placeholder="Approval note or revision feedback for the agent…"
+            class="gh-input w-full"
           ></textarea>
 
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div>
-              <label class="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200">
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div class="space-y-2.5">
+              <label class="flex items-start gap-2 text-xs font-medium text-gh-fg">
                 <input
                   type="checkbox"
                   bind:checked={grantTokenUnlock}
                   data-testid="plan-grant-unlock-checkbox"
-                  class="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  class="mt-0.5 h-3.5 w-3.5 rounded border-gh-border accent-gh-success-emphasis"
                 />
-                <span>grant_token_unlock (unlock write:changes on bound vsc_ token)</span>
+                <span>
+                  <strong class="font-mono">grant_token_unlock</strong>
+                  <span class="block font-normal text-gh-muted">Unlock <code class="font-mono">write:changes</code> scope on the bound <code class="font-mono">vsc_</code> token</span>
+                </span>
               </label>
 
               {#if grantTokenUnlock}
-                <div class="mt-2">
-                  <label for="token-unlock-select" class="block text-[11px] text-slate-500">Optional token_id_to_unlock</label>
+                <div>
+                  <label for="token-unlock-select" class="block text-[11px] font-medium text-gh-muted">Optional token_id_to_unlock</label>
                   <select
                     id="token-unlock-select"
                     bind:value={tokenIdToUnlock}
                     data-testid="plan-unlock-token-select"
-                    class="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    class="gh-input mt-1 w-full font-mono"
                   >
                     <option value="">Auto-resolve bound intent tokens</option>
                     {#each intentTokens as tok (tok.id)}
@@ -530,7 +608,7 @@
             </div>
 
             <div>
-              <label for="plan-approved-globs" class="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+              <label for="plan-approved-globs" class="block text-[11px] font-medium text-gh-muted">
                 approved_path_globs (comma or newline separated)
               </label>
               <textarea
@@ -539,38 +617,41 @@
                 bind:value={approvedGlobsText}
                 data-testid="plan-approved-globs"
                 placeholder="internal/auth/**&#10;internal/mcp/*_test.go"
-                class="mt-1 w-full rounded-md border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                class="gh-input mt-1 w-full font-mono"
               ></textarea>
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-2 border-t border-gh-border-muted pt-3">
             <button
               type="button"
               data-testid="plan-approve-btn"
               disabled={submittingDecision || activeIntent.status !== 'plan_pending'}
               onclick={() => submitPlanDecision('approve')}
-              class="rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              class="gh-btn-primary px-4"
             >
-              Approve Plan
+              <Icons name="check-circle" size={14} />
+              <span>Approve Plan</span>
             </button>
             <button
               type="button"
               data-testid="plan-revision-btn"
               disabled={submittingDecision || activeIntent.status !== 'plan_pending'}
               onclick={() => submitPlanDecision('request_revision')}
-              class="rounded-md bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              class="gh-btn"
             >
-              Request Revision
+              <Icons name="alert" size={14} class="text-gh-attention" />
+              <span>Request Revision</span>
             </button>
             <button
               type="button"
               data-testid="plan-abandon-btn"
               disabled={submittingDecision || activeIntent.status !== 'plan_pending'}
               onclick={() => submitPlanDecision('abandon')}
-              class="rounded-md bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+              class="gh-btn-danger ml-auto"
             >
-              Abandon
+              <Icons name="x-circle" size={14} />
+              <span>Abandon</span>
             </button>
           </div>
         </div>

@@ -189,17 +189,19 @@ export function normalizeBundle(bundle: VerificationBundle): NormalizedBundleVie
 
 export function statusBadgeClasses(status: string): string {
   switch (status) {
+    case 'merged':
+    case 'completed':
+      return 'bg-gh-done-subtle text-gh-done border-gh-done-border';
     case 'passed':
     case 'approved':
-    case 'merged':
     case 'plan_approved':
-    case 'completed':
     case 'clean':
     case 'ok':
     case 'allowed':
     case 'succeeded':
     case 'resolved':
-      return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+    case 'open':
+      return 'bg-gh-success-subtle text-gh-success border-gh-success-border';
     case 'failed':
     case 'conflicted':
     case 'changes_requested':
@@ -209,7 +211,9 @@ export function statusBadgeClasses(status: string): string {
     case 'security_block':
     case 'blocking':
     case 'aborted':
-      return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+    case 'abandoned':
+    case 'closed':
+      return 'bg-gh-danger-subtle text-gh-danger border-gh-danger-border';
     case 'flaky':
     case 'tainted':
     case 'plan_pending':
@@ -217,13 +221,37 @@ export function statusBadgeClasses(status: string): string {
     case 'suggestion':
     case 'merging':
     case 'waiting_hitl':
-      return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+      return 'bg-gh-attention-subtle text-gh-attention border-gh-attention-border';
     case 'in_progress':
     case 'running':
     case 'planning':
-    case 'open':
-      return 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30';
+      return 'bg-gh-accent-subtle text-gh-accent border-gh-accent-border';
     default:
-      return 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30';
+      return 'bg-gh-subtle text-gh-muted border-gh-border';
+  }
+}
+
+export function solidStatePillClasses(status: string): string {
+  switch (status) {
+    case 'open':
+    case 'passed':
+    case 'approved':
+    case 'plan_approved':
+      return 'bg-gh-success-emphasis text-gh-on-emphasis';
+    case 'merged':
+    case 'completed':
+      return 'bg-gh-done-emphasis text-gh-on-emphasis';
+    case 'closed':
+    case 'failed':
+    case 'abandoned':
+    case 'changes_requested':
+      return 'bg-gh-danger-emphasis text-gh-on-emphasis';
+    case 'plan_pending':
+    case 'merging':
+      return 'bg-gh-attention-emphasis text-gh-on-emphasis';
+    case 'in_progress':
+      return 'bg-gh-accent-emphasis text-gh-on-emphasis';
+    default:
+      return 'bg-gh-subtle text-gh-muted border border-gh-border';
   }
 }

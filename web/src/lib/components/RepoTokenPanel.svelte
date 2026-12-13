@@ -2,6 +2,7 @@
   import type { AgentIdentity, CapabilityToken, Intent, MintTokenResponse, Repository } from '../types';
   import * as api from '../api';
   import { formatUTC, parseRepoPolicy, shortID, statusBadgeClasses } from '../format';
+  import Icons from './Icons.svelte';
 
   interface Props {
     selectedRepo: Repository | null;
@@ -272,404 +273,526 @@
   }
 </script>
 
-<div class="space-y-6" data-testid="repos-tokens-workbench">
-  <!-- Top Row: Create Repo + Mirror + Policy -->
-  <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-    <!-- Create Repository -->
-    <section class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-      <h2 class="text-sm font-semibold text-slate-900 dark:text-white">Create Repository</h2>
-      <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Initializes bare Git + Jujutsu (`jj`) repo on server</p>
+<!-- GitHub Repository Settings Two-Column Layout -->
+<div class="grid grid-cols-1 gap-6 lg:grid-cols-12" data-testid="repos-tokens-workbench">
+  <!-- Left Settings Navigation Sidebar -->
+  <aside class="lg:col-span-3">
+    <nav class="sticky top-28 space-y-1 text-xs" aria-label="Settings sections">
+      <div class="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gh-muted">Repository</div>
+      <a href="#settings-create-repo" class="flex items-center gap-2 rounded-md px-3 py-2 font-medium text-gh-fg hover:bg-gh-subtle">
+        <Icons name="repo" size={14} class="text-gh-muted" />
+        <span>Create Repository</span>
+      </a>
+      <a href="#settings-mirror" class="flex items-center gap-2 rounded-md px-3 py-2 font-medium text-gh-fg hover:bg-gh-subtle">
+        <Icons name="sync" size={14} class="text-gh-muted" />
+        <span>Upstream Git Mirror</span>
+      </a>
+      <a href="#settings-policy" class="flex items-center gap-2 rounded-md px-3 py-2 font-medium text-gh-fg hover:bg-gh-subtle">
+        <Icons name="shield-check" size={14} class="text-gh-muted" />
+        <span>Security &amp; HITL Policy</span>
+      </a>
 
-      <form onsubmit={handleCreateRepo} class="mt-3 space-y-2.5 text-xs" data-testid="create-repo-form">
-        <div class="grid grid-cols-2 gap-2">
+      <div class="mt-3 border-t border-gh-border-muted px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-gh-muted">
+        Zero-Trust Access
+      </div>
+      <a href="#settings-tokens" class="flex items-center justify-between gap-2 rounded-md px-3 py-2 font-medium text-gh-fg hover:bg-gh-subtle">
+        <span class="flex items-center gap-2">
+          <Icons name="key" size={14} class="text-gh-muted" />
+          <span>Capability Tokens</span>
+        </span>
+        <span class="gh-counter">{tokens.length}</span>
+      </a>
+      <a href="#settings-agents" class="flex items-center justify-between gap-2 rounded-md px-3 py-2 font-medium text-gh-fg hover:bg-gh-subtle">
+        <span class="flex items-center gap-2">
+          <Icons name="sparkle" size={14} class="text-gh-muted" />
+          <span>Agent Identities</span>
+        </span>
+        <span class="gh-counter">{agents.length}</span>
+      </a>
+    </nav>
+  </aside>
+
+  <!-- Right Settings Sections -->
+  <div class="space-y-6 lg:col-span-9">
+    <!-- Section 1: Create Repository -->
+    <section id="settings-create-repo" class="gh-box scroll-mt-32 overflow-hidden">
+      <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <div>
+          <h2 class="text-sm font-semibold text-gh-fg">Create Repository</h2>
+          <p class="text-xs text-gh-muted">Initializes an isolated bare Git + non-colocated Jujutsu (<code class="font-mono">jj</code>) repository on the server</p>
+        </div>
+      </div>
+
+      <form onsubmit={handleCreateRepo} class="space-y-3 p-4 text-xs" data-testid="create-repo-form">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label for="new-repo-owner" class="block text-[11px] text-slate-500">Owner Slug</label>
+            <label for="new-repo-owner" class="block font-semibold text-gh-fg">Owner Slug</label>
             <input
               id="new-repo-owner"
               data-testid="create-repo-owner"
               required
               bind:value={newOwnerSlug}
-              class="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+              class="gh-input mt-1 w-full font-mono"
             />
           </div>
           <div>
-            <label for="new-repo-name" class="block text-[11px] text-slate-500">Repo Name</label>
+            <label for="new-repo-name" class="block font-semibold text-gh-fg">Repository Name</label>
             <input
               id="new-repo-name"
               data-testid="create-repo-name"
               required
               bind:value={newRepoName}
               placeholder="core"
-              class="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+              class="gh-input mt-1 w-full font-mono"
             />
           </div>
         </div>
-        <input
-          type="text"
-          bind:value={newRepoDesc}
-          placeholder="Description..."
-          class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950"
-        />
-        <div class="grid grid-cols-2 gap-2">
-          <select
-            bind:value={newRepoVisibility}
-            aria-label="Repository visibility"
-            class="rounded border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-950"
-          >
-            <option value="private">private</option>
-            <option value="internal">internal</option>
-            <option value="public">public</option>
-          </select>
+        <div>
+          <label for="new-repo-desc" class="block font-semibold text-gh-fg">Description <span class="font-normal text-gh-muted">(optional)</span></label>
           <input
+            id="new-repo-desc"
             type="text"
-            bind:value={newDefaultBranch}
-            placeholder="main"
-            aria-label="Default branch"
-            class="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+            bind:value={newRepoDesc}
+            placeholder="AI-native service repository…"
+            class="gh-input mt-1 w-full"
           />
         </div>
-        <button
-          type="submit"
-          disabled={creatingRepo || !newRepoName.trim()}
-          data-testid="create-repo-submit"
-          class="w-full rounded-md bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-        >
-          {creatingRepo ? 'Initializing...' : 'Create Repository'}
-        </button>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label for="new-repo-vis" class="block font-semibold text-gh-fg">Visibility</label>
+            <select
+              id="new-repo-vis"
+              bind:value={newRepoVisibility}
+              aria-label="Repository visibility"
+              class="gh-input mt-1 w-full"
+            >
+              <option value="private">private</option>
+              <option value="internal">internal</option>
+              <option value="public">public</option>
+            </select>
+          </div>
+          <div>
+            <label for="new-repo-branch" class="block font-semibold text-gh-fg">Default Branch</label>
+            <input
+              id="new-repo-branch"
+              type="text"
+              bind:value={newDefaultBranch}
+              placeholder="main"
+              aria-label="Default branch"
+              class="gh-input mt-1 w-full font-mono"
+            />
+          </div>
+        </div>
+        <div class="border-t border-gh-border-muted pt-3">
+          <button
+            type="submit"
+            disabled={creatingRepo || !newRepoName.trim()}
+            data-testid="create-repo-submit"
+            class="gh-btn-primary"
+          >
+            <Icons name="plus" size={14} />
+            <span>{creatingRepo ? 'Initializing…' : 'Create repository'}</span>
+          </button>
+        </div>
       </form>
     </section>
 
-    <!-- Upstream Mirror Bridge -->
-    <section class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900" data-testid="mirror-panel">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold text-slate-900 dark:text-white">Upstream Git Mirror</h2>
-        {#if selectedRepo}
-          <span class="rounded border px-2 py-0.5 text-[10px] font-semibold uppercase {statusBadgeClasses(selectedRepo.mirror_last_status ?? 'never')}">
-            {selectedRepo.mirror_last_status ?? 'never'}
-          </span>
-        {/if}
-      </div>
-
-      {#if !selectedRepo}
-        <p class="mt-4 text-xs text-slate-500">Select a repository to configure or trigger upstream mirror sync.</p>
-      {:else}
-        <form onsubmit={handleSaveMirror} class="mt-3 space-y-2.5 text-xs">
-          <label class="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
-            <input type="checkbox" bind:checked={mirrorEnabled} class="rounded border-slate-300 text-sky-600" />
-            <span>Enable refs/mirrors/upstream/* sync</span>
-          </label>
-          <input
-            type="url"
-            bind:value={mirrorUpstreamURL}
-            data-testid="mirror-url-input"
-            placeholder="https://github.com/acme/core.git"
-            class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
-          />
-          <div class="grid grid-cols-3 gap-2">
-            <select bind:value={mirrorProvider} aria-label="Mirror provider" class="rounded border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-950">
-              <option value="github">github</option>
-              <option value="gitlab">gitlab</option>
-              <option value="forgejo">forgejo</option>
-            </select>
-            <input type="text" bind:value={mirrorTrunkBranch} placeholder="main" aria-label="Upstream trunk branch" class="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950" />
-            <input type="text" bind:value={mirrorInterval} placeholder="15m" aria-label="Sync interval" class="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950" />
-          </div>
-          {#if selectedRepo.mirror_last_synced_at}
-            <p class="font-mono text-[11px] text-slate-500">Last synced: {formatUTC(selectedRepo.mirror_last_synced_at)}</p>
+    <!-- Section 2: Upstream Git Mirror & HITL Security Policy -->
+    <div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
+      <!-- Upstream Git Mirror -->
+      <section id="settings-mirror" class="gh-box scroll-mt-32 overflow-hidden" data-testid="mirror-panel">
+        <div class="gh-box-header flex items-center justify-between gap-2 px-4 py-3">
+          <h2 class="text-sm font-semibold text-gh-fg">Upstream Git Mirror</h2>
+          {#if selectedRepo}
+            <span class="gh-label border uppercase {statusBadgeClasses(selectedRepo.mirror_last_status ?? 'never')}">
+              {selectedRepo.mirror_last_status ?? 'never'}
+            </span>
           {/if}
-          {#if selectedRepo.mirror_last_error}
-            <p class="rounded border border-rose-500/30 bg-rose-500/10 p-2 font-mono text-[11px] text-rose-700 dark:text-rose-300">
-              {selectedRepo.mirror_last_error}
-            </p>
-          {/if}
-          <div class="flex flex-wrap gap-2">
-            <button
-              type="submit"
-              disabled={savingMirror}
-              data-testid="mirror-save-btn"
-              class="rounded bg-slate-800 px-3 py-1.5 font-medium text-white hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600"
-            >
-              {savingMirror ? 'Saving...' : 'Save Mirror'}
-            </button>
-            <button
-              type="button"
-              disabled={syncingMirror}
-              data-testid="mirror-sync-btn"
-              onclick={handleSyncMirror}
-              class="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-            >
-              {syncingMirror ? 'Syncing...' : 'Sync Mirror Now'}
-            </button>
-          </div>
-        </form>
-      {/if}
-    </section>
+        </div>
 
-    <!-- HITL & Isolation Policy -->
-    <section class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-      <h2 class="text-sm font-semibold text-slate-900 dark:text-white">Repository Security Policy</h2>
-      {#if !selectedRepo}
-        <p class="mt-4 text-xs text-slate-500">Select a repository to manage Author/Approver and Plan Gate rules.</p>
-      {:else}
-        <form onsubmit={handleSavePolicy} class="mt-3 space-y-2 text-xs" data-testid="repo-policy-form">
-          <label class="flex items-center gap-2">
-            <input type="checkbox" bind:checked={requirePlanGate} class="rounded border-slate-300 text-sky-600" />
-            <span>require_plan_gate (HITL-1 before writes)</span>
-          </label>
-          <label class="flex items-center gap-2">
-            <input type="checkbox" bind:checked={requireVerification} class="rounded border-slate-300 text-sky-600" />
-            <span>require_verification (passed bundle for merge)</span>
-          </label>
-          <label class="flex items-center gap-2">
-            <input type="checkbox" bind:checked={allowOperatorApprove} class="rounded border-slate-300 text-sky-600" />
-            <span>allow_operator_approve_agent</span>
-          </label>
-          <label class="flex items-center gap-2">
-            <input type="checkbox" bind:checked={allowHumanSelfApprove} class="rounded border-slate-300 text-sky-600" />
-            <span>allow_human_self_approve</span>
-          </label>
-          <label class="flex items-center gap-2">
-            <input type="checkbox" bind:checked={requireUntaint} class="rounded border-slate-300 text-sky-600" />
-            <span>require_hitl_untaint_before_write</span>
-          </label>
-          <button
-            type="submit"
-            disabled={savingPolicy}
-            data-testid="save-policy-btn"
-            class="mt-2 rounded bg-slate-800 px-3 py-1.5 font-medium text-white hover:bg-slate-700 dark:bg-sky-600 dark:hover:bg-sky-500"
-          >
-            {savingPolicy ? 'Saving...' : 'Update Policy'}
-          </button>
-        </form>
-      {/if}
-    </section>
-  </div>
+        <div class="p-4 text-xs">
+          {#if !selectedRepo}
+            <p class="text-gh-muted">Select a repository in the header to configure or trigger upstream mirror sync.</p>
+          {:else}
+            <form onsubmit={handleSaveMirror} class="space-y-3">
+              <label class="flex items-center gap-2 font-medium text-gh-fg">
+                <input
+                  type="checkbox"
+                  bind:checked={mirrorEnabled}
+                  class="h-3.5 w-3.5 rounded border-gh-border accent-gh-accent-emphasis"
+                />
+                <span>Enable <code class="font-mono">refs/mirrors/upstream/*</code> sync</span>
+              </label>
 
-  <!-- Bottom Row: Agent Identities + Zero-Trust vsc_ Capability Tokens -->
-  <div class="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="tokens-panel">
-    <!-- Agent Identities + Mint Token -->
-    <section class="space-y-4 lg:col-span-5">
-      <div class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Mint Scoped <code class="font-mono text-sky-500">vsc_</code> Token (Human-Only)</h3>
-        {#if !selectedRepo}
-          <p class="mt-2 text-xs text-slate-500">Select a repository first.</p>
-        {:else}
-          <form onsubmit={handleMintToken} class="mt-3 space-y-2.5 text-xs" data-testid="mint-token-form">
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
-                <label for="mint-agent-select" class="block text-[11px] text-slate-500">Agent Identity</label>
-                <select
-                  id="mint-agent-select"
-                  bind:value={mintAgentId}
-                  data-testid="mint-token-agent-select"
-                  class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-950"
-                >
-                  {#if agents.length === 0}
-                    <option value="">No registered agents</option>
-                  {:else}
-                    {#each agents as ag (ag.id)}
-                      <option value={ag.id}>{ag.slug} ({ag.agent_kind})</option>
-                    {/each}
-                  {/if}
-                </select>
+                <label for="mirror-url" class="block font-semibold text-gh-fg">Upstream Clone URL</label>
+                <input
+                  id="mirror-url"
+                  type="url"
+                  bind:value={mirrorUpstreamURL}
+                  data-testid="mirror-url-input"
+                  placeholder="https://github.com/acme/core.git"
+                  class="gh-input mt-1 w-full font-mono"
+                />
               </div>
-              <div>
-                <label for="mint-intent-select" class="block text-[11px] text-slate-500">Optional Intent Binding</label>
-                <select
-                  id="mint-intent-select"
-                  bind:value={mintIntentId}
-                  data-testid="mint-token-intent-select"
-                  class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-950"
-                >
-                  <option value="">Repo-wide (no intent)</option>
-                  {#each intents as intent (intent.id)}
-                    <option value={intent.id}>#{intent.sequence_no} {intent.title}</option>
-                  {/each}
-                </select>
-              </div>
-            </div>
 
-            <div>
-              <div class="text-[11px] text-slate-500">Capability Scopes</div>
-              <div class="mt-1 flex flex-wrap gap-1.5">
-                {#each ALL_SCOPES as scope (scope)}
-                  <label class="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950">
-                    <input
-                      type="checkbox"
-                      checked={mintScopes.includes(scope)}
-                      onchange={() => toggleScope(scope)}
-                      class="rounded border-slate-300 text-sky-600"
-                    />
-                    <span>{scope}</span>
-                  </label>
-                {/each}
+              <div class="grid grid-cols-3 gap-2">
+                <div>
+                  <label for="mirror-provider" class="block text-[11px] font-medium text-gh-muted">Provider</label>
+                  <select id="mirror-provider" bind:value={mirrorProvider} aria-label="Mirror provider" class="gh-input mt-1 w-full">
+                    <option value="github">github</option>
+                    <option value="gitlab">gitlab</option>
+                    <option value="forgejo">forgejo</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="mirror-branch" class="block text-[11px] font-medium text-gh-muted">Trunk</label>
+                  <input id="mirror-branch" type="text" bind:value={mirrorTrunkBranch} placeholder="main" aria-label="Upstream trunk branch" class="gh-input mt-1 w-full font-mono" />
+                </div>
+                <div>
+                  <label for="mirror-interval" class="block text-[11px] font-medium text-gh-muted">Interval</label>
+                  <input id="mirror-interval" type="text" bind:value={mirrorInterval} placeholder="15m" aria-label="Sync interval" class="gh-input mt-1 w-full font-mono" />
+                </div>
               </div>
-            </div>
 
-            <div>
-              <label for="mint-path-globs" class="block text-[11px] text-slate-500">Allowed write_path_globs (comma/newline)</label>
-              <textarea
-                id="mint-path-globs"
-                rows="2"
-                bind:value={mintPathGlobs}
-                data-testid="mint-token-globs"
-                class="mt-1 w-full rounded border border-slate-300 bg-white p-2 font-mono dark:border-slate-700 dark:bg-slate-950"
-              ></textarea>
-            </div>
+              {#if selectedRepo.mirror_last_synced_at}
+                <p class="font-mono text-[11px] text-gh-muted">Last synced: {formatUTC(selectedRepo.mirror_last_synced_at)}</p>
+              {/if}
+              {#if selectedRepo.mirror_last_error}
+                <p class="rounded-md border border-gh-danger-border bg-gh-danger-subtle p-2.5 font-mono text-[11px] text-gh-danger">
+                  {selectedRepo.mirror_last_error}
+                </p>
+              {/if}
 
-            <div class="grid grid-cols-3 gap-2">
-              <div>
-                <label for="mint-ttl" class="block text-[11px] text-slate-500">TTL (sec)</label>
-                <input id="mint-ttl" type="number" min="60" bind:value={mintTTLSeconds} class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-950" />
-              </div>
-              <div>
-                <label for="mint-budget" class="block text-[11px] text-slate-500">Max Tokens</label>
-                <input id="mint-budget" type="number" min="1000" bind:value={mintMaxTokens} class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-950" />
-              </div>
-              <div>
-                <label for="mint-runs" class="block text-[11px] text-slate-500">Verify Runs</label>
-                <input id="mint-runs" type="number" min="1" bind:value={mintMaxVerifyRuns} class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-950" />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={mintingToken || !mintAgentId}
-              data-testid="mint-token-submit"
-              class="w-full rounded-md bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-            >
-              {mintingToken ? 'Minting...' : 'Mint vsc_ Capability Token'}
-            </button>
-          </form>
-
-          {#if mintedSecret}
-            <div class="mt-3 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs" data-testid="minted-token-secret">
-              <div class="font-semibold text-emerald-800 dark:text-emerald-300">
-                One-Time Plaintext Token (copy now — never stored or shown again)
-              </div>
-              <div class="mt-1.5 flex items-center gap-2">
-                <code class="flex-1 overflow-x-auto rounded bg-slate-950 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
-                  {mintedSecret.plaintext_token}
-                </code>
+              <div class="flex flex-wrap gap-2 border-t border-gh-border-muted pt-3">
+                <button type="submit" disabled={savingMirror} data-testid="mirror-save-btn" class="gh-btn">
+                  {savingMirror ? 'Saving…' : 'Save Mirror'}
+                </button>
                 <button
                   type="button"
-                  onclick={() => copyToken(mintedSecret!.plaintext_token)}
-                  class="rounded bg-emerald-700 px-2.5 py-1.5 text-white hover:bg-emerald-600"
+                  disabled={syncingMirror}
+                  data-testid="mirror-sync-btn"
+                  onclick={handleSyncMirror}
+                  class="gh-btn-primary"
                 >
-                  Copy
+                  <Icons name="sync" size={13} />
+                  <span>{syncingMirror ? 'Syncing…' : 'Sync Mirror Now'}</span>
                 </button>
               </div>
-            </div>
+            </form>
           {/if}
-        {/if}
-      </div>
+        </div>
+      </section>
+
+      <!-- HITL & Isolation Security Policy -->
+      <section id="settings-policy" class="gh-box scroll-mt-32 overflow-hidden">
+        <div class="gh-box-header px-4 py-3">
+          <h2 class="text-sm font-semibold text-gh-fg">Repository Security &amp; HITL Policy</h2>
+        </div>
+
+        <div class="p-4 text-xs">
+          {#if !selectedRepo}
+            <p class="text-gh-muted">Select a repository to manage Author/Approver and Plan Gate rules.</p>
+          {:else}
+            <form onsubmit={handleSavePolicy} class="space-y-2.5" data-testid="repo-policy-form">
+              <label class="flex items-start gap-2.5">
+                <input type="checkbox" bind:checked={requirePlanGate} class="mt-0.5 h-3.5 w-3.5 rounded border-gh-border accent-gh-accent-emphasis" />
+                <span>
+                  <strong class="font-mono text-gh-fg">require_plan_gate</strong>
+                  <span class="block text-gh-muted">Require HITL-1 Plan approval before unlocking write scopes</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5">
+                <input type="checkbox" bind:checked={requireVerification} class="mt-0.5 h-3.5 w-3.5 rounded border-gh-border accent-gh-accent-emphasis" />
+                <span>
+                  <strong class="font-mono text-gh-fg">require_verification</strong>
+                  <span class="block text-gh-muted">Require passed VerificationBundle bound to head tree_sha before merge</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5">
+                <input type="checkbox" bind:checked={allowOperatorApprove} class="mt-0.5 h-3.5 w-3.5 rounded border-gh-border accent-gh-accent-emphasis" />
+                <span>
+                  <strong class="font-mono text-gh-fg">allow_operator_approve_agent</strong>
+                  <span class="block text-gh-muted">Allow human operator to review &amp; approve changes authored by their agent</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5">
+                <input type="checkbox" bind:checked={allowHumanSelfApprove} class="mt-0.5 h-3.5 w-3.5 rounded border-gh-border accent-gh-accent-emphasis" />
+                <span>
+                  <strong class="font-mono text-gh-fg">allow_human_self_approve</strong>
+                  <span class="block text-gh-muted">Permit human operators to self-approve directly authored commits</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5">
+                <input type="checkbox" bind:checked={requireUntaint} class="mt-0.5 h-3.5 w-3.5 rounded border-gh-border accent-gh-accent-emphasis" />
+                <span>
+                  <strong class="font-mono text-gh-fg">require_hitl_untaint_before_write</strong>
+                  <span class="block text-gh-muted">Force human review &amp; untaint before tainted tokens resume writes</span>
+                </span>
+              </label>
+              <div class="border-t border-gh-border-muted pt-3">
+                <button type="submit" disabled={savingPolicy} data-testid="save-policy-btn" class="gh-btn">
+                  {savingPolicy ? 'Saving…' : 'Update Policy'}
+                </button>
+              </div>
+            </form>
+          {/if}
+        </div>
+      </section>
+    </div>
+
+    <!-- Section 3: Zero-Trust Capability Tokens & Agent Identities -->
+    <div id="settings-tokens" class="scroll-mt-32 space-y-6" data-testid="tokens-panel">
+      <!-- Mint Scoped vsc_ Token -->
+      <section class="gh-box overflow-hidden">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <div>
+            <h3 class="text-sm font-semibold text-gh-fg">
+              Mint Scoped <code class="font-mono text-gh-accent">vsc_</code> Capability Token
+            </h3>
+            <p class="text-xs text-gh-muted">Human-Only · Short-lived tokens bound to operator × agent × repo with path globs and sticky taint</p>
+          </div>
+        </div>
+
+        <div class="p-4 text-xs">
+          {#if !selectedRepo}
+            <p class="text-gh-muted">Select a repository first.</p>
+          {:else}
+            <form onsubmit={handleMintToken} class="space-y-3" data-testid="mint-token-form">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label for="mint-agent-select" class="block font-semibold text-gh-fg">Agent Identity</label>
+                  <select
+                    id="mint-agent-select"
+                    bind:value={mintAgentId}
+                    data-testid="mint-token-agent-select"
+                    class="gh-input mt-1 w-full"
+                  >
+                    {#if agents.length === 0}
+                      <option value="">No registered agents</option>
+                    {:else}
+                      {#each agents as ag (ag.id)}
+                        <option value={ag.id}>{ag.slug} ({ag.agent_kind})</option>
+                      {/each}
+                    {/if}
+                  </select>
+                </div>
+                <div>
+                  <label for="mint-intent-select" class="block font-semibold text-gh-fg">Optional Intent Binding</label>
+                  <select
+                    id="mint-intent-select"
+                    bind:value={mintIntentId}
+                    data-testid="mint-token-intent-select"
+                    class="gh-input mt-1 w-full"
+                  >
+                    <option value="">Repo-wide (no intent)</option>
+                    {#each intents as intent (intent.id)}
+                      <option value={intent.id}>#{intent.sequence_no} {intent.title}</option>
+                    {/each}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div class="font-semibold text-gh-fg">Capability Scopes</div>
+                <div class="mt-1.5 flex flex-wrap gap-1.5">
+                  {#each ALL_SCOPES as scope (scope)}
+                    <label
+                      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors {mintScopes.includes(scope)
+                        ? 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent'
+                        : 'border-gh-border bg-gh-subtle text-gh-muted hover:text-gh-fg'}"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={mintScopes.includes(scope)}
+                        onchange={() => toggleScope(scope)}
+                        class="h-3 w-3 rounded border-gh-border accent-gh-accent-emphasis"
+                      />
+                      <span>{scope}</span>
+                    </label>
+                  {/each}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 gap-3 md:grid-cols-12">
+                <div class="md:col-span-6">
+                  <label for="mint-path-globs" class="block font-semibold text-gh-fg">Allowed write_path_globs</label>
+                  <textarea
+                    id="mint-path-globs"
+                    rows="2"
+                    bind:value={mintPathGlobs}
+                    data-testid="mint-token-globs"
+                    class="gh-input mt-1 w-full font-mono"
+                  ></textarea>
+                </div>
+                <div class="grid grid-cols-3 gap-2 md:col-span-6">
+                  <div>
+                    <label for="mint-ttl" class="block text-[11px] font-medium text-gh-muted">TTL (sec)</label>
+                    <input id="mint-ttl" type="number" min="60" bind:value={mintTTLSeconds} class="gh-input mt-1 w-full font-mono" />
+                  </div>
+                  <div>
+                    <label for="mint-budget" class="block text-[11px] font-medium text-gh-muted">Max Tokens</label>
+                    <input id="mint-budget" type="number" min="1000" bind:value={mintMaxTokens} class="gh-input mt-1 w-full font-mono" />
+                  </div>
+                  <div>
+                    <label for="mint-runs" class="block text-[11px] font-medium text-gh-muted">Verify Runs</label>
+                    <input id="mint-runs" type="number" min="1" bind:value={mintMaxVerifyRuns} class="gh-input mt-1 w-full font-mono" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="border-t border-gh-border-muted pt-3">
+                <button
+                  type="submit"
+                  disabled={mintingToken || !mintAgentId}
+                  data-testid="mint-token-submit"
+                  class="gh-btn-primary"
+                >
+                  <Icons name="key" size={14} />
+                  <span>{mintingToken ? 'Minting…' : 'Generate vsc_ capability token'}</span>
+                </button>
+              </div>
+            </form>
+
+            {#if mintedSecret}
+              <div class="mt-4 rounded-md border border-gh-success-border bg-gh-success-subtle p-3 text-xs" data-testid="minted-token-secret">
+                <div class="font-semibold text-gh-success">
+                  Make sure to copy your new capability token now — you won't be able to see it again.
+                </div>
+                <div class="mt-2 flex items-center gap-2">
+                  <code class="flex-1 overflow-x-auto rounded border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-[11px] text-[#3fb950]">
+                    {mintedSecret.plaintext_token}
+                  </code>
+                  <button
+                    type="button"
+                    onclick={() => copyToken(mintedSecret!.plaintext_token)}
+                    class="gh-btn-primary"
+                  >
+                    <Icons name="copy" size={13} />
+                    <span>Copy</span>
+                  </button>
+                </div>
+              </div>
+            {/if}
+          {/if}
+        </div>
+      </section>
+
+      <!-- Issued Capability Tokens List (GitHub PAT List Style) -->
+      <section class="gh-box overflow-hidden">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <div class="flex items-center gap-2 text-sm font-semibold text-gh-fg">
+            <span>Repository Capability Tokens</span>
+            <span class="gh-counter">{tokens.length}</span>
+          </div>
+          <span class="text-xs text-gh-muted">Zero-trust sticky taint &amp; path_globs enforcement</span>
+        </div>
+
+        <div class="divide-y divide-gh-border-muted" data-testid="tokens-table">
+          {#if tokens.length === 0}
+            <div class="p-6 text-center text-xs text-gh-muted">
+              No capability tokens issued for this repository.
+            </div>
+          {:else}
+            {#each tokens as tok (tok.id)}
+              <div class="p-4 text-xs" data-testid="token-row-{tok.id}">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Icons name="key" size={14} class="text-gh-muted" />
+                    <code class="font-mono font-semibold text-gh-fg">{tok.token_hint}</code>
+                    <span data-testid="token-taint-badge" class="gh-label border uppercase {statusBadgeClasses(tok.taint_state)}">
+                      {tok.taint_state}
+                    </span>
+                    {#if tok.revoked_at}
+                      <span class="gh-label border border-gh-danger-border bg-gh-danger-subtle uppercase text-gh-danger">
+                        revoked
+                      </span>
+                    {/if}
+                  </div>
+                  <span class="font-mono text-[11px] text-gh-muted">expires {formatUTC(tok.expires_at)}</span>
+                </div>
+
+                {#if tok.taint_reason}
+                  <p class="mt-2 rounded-md border border-gh-attention-border bg-gh-attention-subtle px-2.5 py-1.5 font-mono text-[11px] text-gh-attention">
+                    taint_reason: {tok.taint_reason}
+                  </p>
+                {/if}
+
+                <div class="mt-2.5 flex flex-wrap gap-1.5">
+                  {#each tok.scopes ?? [] as sc (sc)}
+                    <span class="rounded border border-gh-border bg-gh-subtle px-1.5 py-0.5 font-mono text-[10px] text-gh-fg">{sc}</span>
+                  {/each}
+                </div>
+
+                <div class="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-gh-muted">
+                  <span>write_path_globs:</span>
+                  {#each tok.write_path_globs ?? [] as g (g)}
+                    <code class="rounded border border-gh-accent-border bg-gh-accent-subtle px-1.5 py-0.5 text-gh-accent">{g}</code>
+                  {/each}
+                </div>
+
+                {#if !tok.revoked_at}
+                  <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-gh-border-muted pt-2.5">
+                    {#if tok.taint_state !== 'clean'}
+                      <input
+                        type="text"
+                        bind:value={untaintReasons[tok.id]}
+                        placeholder="Untaint verification reason…"
+                        class="gh-input min-w-[200px] flex-1"
+                      />
+                      <button
+                        type="button"
+                        data-testid="untaint-token-btn"
+                        onclick={() => handleUntaint(tok.id)}
+                        class="gh-btn border-gh-attention-border bg-gh-attention-subtle text-gh-attention"
+                      >
+                        Untaint
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      data-testid="revoke-token-btn"
+                      onclick={() => handleRevoke(tok.id)}
+                      class="gh-btn-danger ml-auto"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          {/if}
+        </div>
+      </section>
 
       <!-- Register Agent Identity -->
-      <div class="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Register Agent Identity ({agents.length})</h3>
-        <form onsubmit={handleCreateAgent} class="mt-2.5 grid grid-cols-2 gap-2 text-xs" data-testid="create-agent-form">
-          <input required bind:value={newAgentSlug} data-testid="create-agent-slug" placeholder="claude-code-local" class="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950" />
-          <input required bind:value={newAgentDisplayName} data-testid="create-agent-name" placeholder="Claude Code Local" class="rounded border border-slate-300 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950" />
-          <select bind:value={newAgentKind} aria-label="Agent kind" class="rounded border border-slate-300 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-950">
+      <section id="settings-agents" class="gh-box scroll-mt-32 overflow-hidden">
+        <div class="gh-box-header flex items-center justify-between gap-2 px-4 py-3">
+          <div class="flex items-center gap-2 text-sm font-semibold text-gh-fg">
+            <span>Register Agent Identity</span>
+            <span class="gh-counter">{agents.length}</span>
+          </div>
+          <span class="text-xs text-gh-muted">Separates autonomous agent subject from accountable human operator</span>
+        </div>
+
+        <form onsubmit={handleCreateAgent} class="grid grid-cols-1 gap-3 p-4 text-xs sm:grid-cols-2" data-testid="create-agent-form">
+          <input required bind:value={newAgentSlug} data-testid="create-agent-slug" placeholder="claude-code-local" class="gh-input font-mono" />
+          <input required bind:value={newAgentDisplayName} data-testid="create-agent-name" placeholder="Claude Code Local" class="gh-input" />
+          <select bind:value={newAgentKind} aria-label="Agent kind" class="gh-input">
             <option value="local_cli">local_cli</option>
             <option value="ide_agent">ide_agent</option>
             <option value="cloud_runner">cloud_runner</option>
             <option value="review_bot">review_bot</option>
           </select>
-          <input bind:value={newAgentRuntime} placeholder="claude-code" class="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950" />
-          <button
-            type="submit"
-            disabled={creatingAgent}
-            data-testid="create-agent-submit"
-            class="col-span-2 rounded bg-slate-800 px-3 py-1.5 font-medium text-white hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600"
-          >
-            {creatingAgent ? 'Registering...' : 'Register Agent'}
-          </button>
-        </form>
-      </div>
-    </section>
-
-    <!-- Tokens Table -->
-    <section class="rounded-lg border border-slate-200 bg-white p-4 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
-          Repository Capability Tokens ({tokens.length})
-        </h3>
-        <span class="text-xs text-slate-500">Zero-trust sticky taint &amp; path_globs enforcement</span>
-      </div>
-
-      <div class="mt-3 space-y-2.5" data-testid="tokens-table">
-        {#if tokens.length === 0}
-          <div class="rounded-md border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700">
-            No capability tokens issued for this repository.
+          <input bind:value={newAgentRuntime} placeholder="claude-code" class="gh-input font-mono" />
+          <div class="sm:col-span-2">
+            <button type="submit" disabled={creatingAgent} data-testid="create-agent-submit" class="gh-btn">
+              <Icons name="plus" size={13} class="text-gh-muted" />
+              <span>{creatingAgent ? 'Registering…' : 'Register Agent'}</span>
+            </button>
           </div>
-        {:else}
-          {#each tokens as tok (tok.id)}
-            <div class="rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/70" data-testid="token-row-{tok.id}">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex flex-wrap items-center gap-2">
-                  <code class="font-mono font-semibold text-slate-900 dark:text-white">{tok.token_hint}</code>
-                  <span data-testid="token-taint-badge" class="rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase {statusBadgeClasses(tok.taint_state)}">
-                    {tok.taint_state}
-                  </span>
-                  {#if tok.revoked_at}
-                    <span class="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-rose-700 dark:text-rose-300">
-                      revoked
-                    </span>
-                  {/if}
-                </div>
-                <span class="font-mono text-[11px] text-slate-500">exp:{formatUTC(tok.expires_at)}</span>
-              </div>
-
-              {#if tok.taint_reason}
-                <p class="mt-1 font-mono text-[11px] text-amber-700 dark:text-amber-300">taint_reason: {tok.taint_reason}</p>
-              {/if}
-
-              <div class="mt-2 flex flex-wrap gap-1">
-                {#each tok.scopes ?? [] as sc (sc)}
-                  <span class="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">{sc}</span>
-                {/each}
-              </div>
-
-              <div class="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                <span>path_globs:</span>
-                {#each tok.write_path_globs ?? [] as g (g)}
-                  <code class="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-sky-700 dark:text-sky-300">{g}</code>
-                {/each}
-              </div>
-
-              {#if !tok.revoked_at}
-                <div class="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2 dark:border-slate-800">
-                  {#if tok.taint_state !== 'clean'}
-                    <input
-                      type="text"
-                      bind:value={untaintReasons[tok.id]}
-                      placeholder="Untaint verification reason..."
-                      class="min-w-[180px] flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
-                    />
-                    <button
-                      type="button"
-                      data-testid="untaint-token-btn"
-                      onclick={() => handleUntaint(tok.id)}
-                      class="rounded bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-500"
-                    >
-                      Untaint
-                    </button>
-                  {/if}
-                  <button
-                    type="button"
-                    data-testid="revoke-token-btn"
-                    onclick={() => handleRevoke(tok.id)}
-                    class="ml-auto rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 font-medium text-rose-700 hover:bg-rose-600 hover:text-white dark:text-rose-300"
-                  >
-                    Revoke
-                  </button>
-                </div>
-              {/if}
-            </div>
-          {/each}
-        {/if}
-      </div>
-    </section>
+        </form>
+      </section>
+    </div>
   </div>
 </div>

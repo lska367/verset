@@ -1,109 +1,374 @@
+@import './styles/design-tokens.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   :root {
-    color-scheme: light dark;
+    color-scheme: light;
+    --canvas-default: var(--gh-color-light-canvas-default);
+    --canvas-subtle: var(--gh-color-light-canvas-subtle);
+    --canvas-inset: var(--gh-color-light-canvas-inset);
+    --fg-default: var(--gh-color-light-fg-default);
+    --fg-muted: var(--gh-color-light-fg-muted);
+    --fg-on-emphasis: var(--gh-color-light-fg-on-emphasis);
+    --border-default: var(--gh-color-light-border-default);
+    --border-muted: var(--gh-color-light-border-muted);
+    --accent-fg: var(--gh-color-light-accent-fg);
+    --accent-emphasis: var(--gh-color-light-accent-emphasis);
+    --accent-subtle: var(--gh-color-light-accent-subtle);
+    --success-fg: var(--gh-color-light-success-fg);
+    --success-emphasis: var(--gh-color-light-success-emphasis);
+    --success-subtle: var(--gh-color-light-success-subtle);
+    --danger-fg: var(--gh-color-light-danger-fg);
+    --danger-emphasis: var(--gh-color-light-danger-emphasis);
+    --danger-subtle: var(--gh-color-light-danger-subtle);
+    --attention-fg: var(--gh-color-light-attention-fg);
+    --attention-emphasis: var(--gh-color-light-attention-emphasis);
+    --attention-subtle: var(--gh-color-light-attention-subtle);
+    --done-fg: var(--gh-color-light-done-fg);
+    --done-emphasis: var(--gh-color-light-done-emphasis);
+    --done-subtle: var(--gh-color-light-done-subtle);
+    --tab-indicator: var(--gh-color-light-tab-indicator);
+    --diff-add-bg: var(--gh-color-light-diff-add-bg);
+    --diff-add-num-bg: var(--gh-color-light-diff-add-num-bg);
+    --diff-del-bg: var(--gh-color-light-diff-del-bg);
+    --diff-del-num-bg: var(--gh-color-light-diff-del-num-bg);
+    --diff-hunk-bg: var(--gh-color-light-diff-hunk-bg);
+    --btn-bg: #f6f8fa;
+    --btn-hover-bg: #eef1f4;
+    --btn-primary-hover: #1a7f37;
+    --btn-danger-hover: #a40e26;
+    --counter-bg: rgba(175, 184, 193, 0.28);
+    --accent-border: color-mix(in srgb, var(--accent-fg) 38%, transparent);
+    --success-border: color-mix(in srgb, var(--success-fg) 38%, transparent);
+    --danger-border: color-mix(in srgb, var(--danger-fg) 38%, transparent);
+    --attention-border: color-mix(in srgb, var(--attention-fg) 42%, transparent);
+    --done-border: color-mix(in srgb, var(--done-fg) 38%, transparent);
+  }
+
+  .dark {
+    color-scheme: dark;
+    --canvas-default: var(--gh-color-dark-canvas-default);
+    --canvas-subtle: var(--gh-color-dark-canvas-subtle);
+    --canvas-inset: var(--gh-color-dark-canvas-inset);
+    --fg-default: var(--gh-color-dark-fg-default);
+    --fg-muted: var(--gh-color-dark-fg-muted);
+    --fg-on-emphasis: var(--gh-color-dark-fg-on-emphasis);
+    --border-default: var(--gh-color-dark-border-default);
+    --border-muted: var(--gh-color-dark-border-muted);
+    --accent-fg: var(--gh-color-dark-accent-fg);
+    --accent-emphasis: var(--gh-color-dark-accent-emphasis);
+    --accent-subtle: var(--gh-color-dark-accent-subtle);
+    --success-fg: var(--gh-color-dark-success-fg);
+    --success-emphasis: var(--gh-color-dark-success-emphasis);
+    --success-subtle: var(--gh-color-dark-success-subtle);
+    --danger-fg: var(--gh-color-dark-danger-fg);
+    --danger-emphasis: var(--gh-color-dark-danger-emphasis);
+    --danger-subtle: var(--gh-color-dark-danger-subtle);
+    --attention-fg: var(--gh-color-dark-attention-fg);
+    --attention-emphasis: var(--gh-color-dark-attention-emphasis);
+    --attention-subtle: var(--gh-color-dark-attention-subtle);
+    --done-fg: var(--gh-color-dark-done-fg);
+    --done-emphasis: var(--gh-color-dark-done-emphasis);
+    --done-subtle: var(--gh-color-dark-done-subtle);
+    --tab-indicator: var(--gh-color-dark-tab-indicator);
+    --diff-add-bg: var(--gh-color-dark-diff-add-bg);
+    --diff-add-num-bg: var(--gh-color-dark-diff-add-num-bg);
+    --diff-del-bg: var(--gh-color-dark-diff-del-bg);
+    --diff-del-num-bg: var(--gh-color-dark-diff-del-num-bg);
+    --diff-hunk-bg: var(--gh-color-dark-diff-hunk-bg);
+    --btn-bg: #21262d;
+    --btn-hover-bg: #30363d;
+    --btn-primary-hover: #2ea043;
+    --btn-danger-hover: #b62324;
+    --counter-bg: rgba(110, 118, 129, 0.35);
+    --accent-border: color-mix(in srgb, var(--accent-fg) 40%, transparent);
+    --success-border: color-mix(in srgb, var(--success-fg) 40%, transparent);
+    --danger-border: color-mix(in srgb, var(--danger-fg) 40%, transparent);
+    --attention-border: color-mix(in srgb, var(--attention-fg) 45%, transparent);
+    --done-border: color-mix(in srgb, var(--done-fg) 40%, transparent);
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    background-color: var(--canvas-default);
+    color: var(--fg-default);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 }
 
-/* Permissive highlight.js syntax theme (light + dark engineering polarity) */
+@layer components {
+  .gh-box {
+    border: 1px solid var(--border-default);
+    border-radius: var(--gh-rounded-md);
+    background-color: var(--canvas-default);
+  }
+
+  .gh-box-header {
+    border-bottom: 1px solid var(--border-default);
+    background-color: var(--canvas-subtle);
+    border-top-left-radius: calc(var(--gh-rounded-md) - 1px);
+    border-top-right-radius: calc(var(--gh-rounded-md) - 1px);
+  }
+
+  .gh-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--gh-rounded-md);
+    border: 1px solid var(--border-default);
+    background-color: var(--btn-bg);
+    color: var(--fg-default);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+    padding: 5px 12px;
+    transition: background-color 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out;
+  }
+
+  .gh-btn:hover:not(:disabled) {
+    background-color: var(--btn-hover-bg);
+  }
+
+  .gh-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .gh-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--gh-rounded-md);
+    border: 1px solid rgba(31, 35, 40, 0.15);
+    background-color: var(--success-emphasis);
+    color: var(--fg-on-emphasis);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+    padding: 5px 12px;
+    transition: background-color 100ms ease-out;
+  }
+
+  .gh-btn-primary:hover:not(:disabled) {
+    background-color: var(--btn-primary-hover);
+  }
+
+  .gh-btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .gh-btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--gh-rounded-md);
+    border: 1px solid var(--border-default);
+    background-color: var(--btn-bg);
+    color: var(--danger-fg);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+    padding: 5px 12px;
+    transition: background-color 100ms ease-out, color 100ms ease-out, border-color 100ms ease-out;
+  }
+
+  .gh-btn-danger:hover:not(:disabled) {
+    background-color: var(--danger-emphasis);
+    border-color: var(--danger-emphasis);
+    color: var(--fg-on-emphasis);
+  }
+
+  .gh-btn-danger:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .gh-btn-danger-solid {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--gh-rounded-md);
+    border: 1px solid transparent;
+    background-color: var(--danger-emphasis);
+    color: var(--fg-on-emphasis);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+    padding: 5px 12px;
+    transition: background-color 100ms ease-out;
+  }
+
+  .gh-btn-danger-solid:hover:not(:disabled) {
+    background-color: var(--btn-danger-hover);
+  }
+
+  .gh-btn-danger-solid:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .gh-input {
+    border-radius: var(--gh-rounded-md);
+    border: 1px solid var(--border-default);
+    background-color: var(--canvas-default);
+    color: var(--fg-default);
+    font-size: 12px;
+    line-height: 20px;
+    padding: 5px 10px;
+    transition: border-color 100ms ease-out, box-shadow 100ms ease-out;
+  }
+
+  .gh-input::placeholder {
+    color: var(--fg-muted);
+  }
+
+  .gh-input:focus {
+    outline: none;
+    border-color: var(--accent-emphasis);
+    box-shadow: 0 0 0 2px var(--accent-subtle);
+  }
+
+  .gh-counter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 9999px;
+    background-color: var(--counter-bg);
+    color: var(--fg-default);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .gh-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
+
+/* GitHub Primer highlight.js syntax theme (Light) */
 .hljs-comment,
 .hljs-quote {
-  color: #64748b;
+  color: #59636e;
   font-style: italic;
 }
 
 .hljs-keyword,
 .hljs-selector-tag,
-.hljs-subst {
-  color: #b42318;
-  font-weight: 500;
+.hljs-subst,
+.hljs-doctag {
+  color: #cf222e;
 }
 
 .hljs-string,
-.hljs-doctag,
 .hljs-regexp {
-  color: #0e7490;
+  color: #0a3069;
 }
 
 .hljs-title,
+.hljs-title.function_,
 .hljs-section,
 .hljs-selector-id {
-  color: #6d28d9;
-  font-weight: 600;
+  color: #8250df;
 }
 
 .hljs-type,
 .hljs-class .hljs-title,
-.hljs-built_in {
-  color: #0369a1;
+.hljs-built_in,
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: #0550ae;
 }
 
 .hljs-number,
 .hljs-literal,
 .hljs-variable,
 .hljs-template-variable {
-  color: #b45309;
-}
-
-.hljs-attr,
-.hljs-attribute,
-.hljs-property {
-  color: #0f766e;
+  color: #953800;
 }
 
 .hljs-meta {
-  color: #475569;
+  color: #0550ae;
 }
 
+/* GitHub Primer highlight.js syntax theme (Dark Default) */
 .dark .hljs-comment,
 .dark .hljs-quote {
-  color: #64748b;
+  color: #8b949e;
 }
 
 .dark .hljs-keyword,
 .dark .hljs-selector-tag,
-.dark .hljs-subst {
-  color: #fb7185;
+.dark .hljs-subst,
+.dark .hljs-doctag {
+  color: #ff7b72;
 }
 
 .dark .hljs-string,
-.dark .hljs-doctag,
 .dark .hljs-regexp {
-  color: #34d399;
+  color: #a5d6ff;
 }
 
 .dark .hljs-title,
+.dark .hljs-title.function_,
 .dark .hljs-section,
 .dark .hljs-selector-id {
-  color: #c084fc;
+  color: #d2a8ff;
 }
 
 .dark .hljs-type,
 .dark .hljs-class .hljs-title,
-.dark .hljs-built_in {
-  color: #38bdf8;
+.dark .hljs-built_in,
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-property {
+  color: #79c0ff;
 }
 
 .dark .hljs-number,
 .dark .hljs-literal,
 .dark .hljs-variable,
 .dark .hljs-template-variable {
-  color: #fbbf24;
-}
-
-.dark .hljs-attr,
-.dark .hljs-attribute,
-.dark .hljs-property {
-  color: #2dd4bf;
+  color: #ffa657;
 }
 
 .dark .hljs-meta {
-  color: #94a3b8;
+  color: #79c0ff;
 }
