@@ -214,6 +214,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
 	}
 
+	reqBaseCtx, cancelReqBase := context.WithCancel(context.Background())
+	defer cancelReqBase()
+
 	var (
 		pprofSrv   *http.Server
 		pprofLn    net.Listener
@@ -225,6 +228,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			_ = ln.Close()
 			return fmt.Errorf("start pprof server on %s: %w", pprofAddr, err)
 		}
+		pprofSrv.BaseContext = func(net.Listener) context.Context { return reqBaseCtx }
 		pprofErrCh = make(chan error, 1)
 		go func() {
 			if sErr := pprofSrv.Serve(pprofLn); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
@@ -237,6 +241,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           srv.routes(),
+		BaseContext:       func(net.Listener) context.Context { return reqBaseCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -275,24 +280,40 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 
 	// Ordered graceful shutdown: pprof -> HTTP -> SSH -> Mirror Scheduler -> Verification Orchestrator -> Hook Server -> SQLite Store.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	// Give short in-flight requests a 1s drain window before canceling long-lived
+	// streaming request contexts (e.g., MCP SSE or pprof profiles), use a 10s
+	// HTTP shutdown budget (> Go net/http's 5-6s StateNew idle grace threshold
+	// from Issue #22682), and isolate each subsystem's shutdown timeout so one
+	// slow phase cannot starve downstream drain operations.
+	const (
+		streamDrainGrace         = 1 * time.Second
+		httpShutdownTimeout      = 10 * time.Second
+		subsystemShutdownTimeout = 5 * time.Second
+	)
+	graceTimer := time.AfterFunc(streamDrainGrace, cancelReqBase)
+	defer graceTimer.Stop()
 
 	var shutdownErrs []error
 	if serveErr != nil {
 		shutdownErrs = append(shutdownErrs, serveErr)
 	}
 	if pprofSrv != nil {
-		if err := pprofSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		pprofCtx, pprofCancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+		if err := pprofSrv.Shutdown(pprofCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			_ = pprofSrv.Close()
 			shutdownErrs = append(shutdownErrs, fmt.Errorf("pprof shutdown: %w", err))
 		}
+		pprofCancel()
 		if err := <-pprofErrCh; err != nil {
 			shutdownErrs = append(shutdownErrs, fmt.Errorf("pprof serve: %w", err))
 		}
 	}
-	if err := httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+	if err := httpServer.Shutdown(httpCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		_ = httpServer.Close()
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("http shutdown: %w", err))
 	}
+	httpCancel()
 	if err := <-errCh; err != nil && serveErr == nil {
 		shutdownErrs = append(shutdownErrs, err)
 	}
@@ -301,12 +322,16 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			shutdownErrs = append(shutdownErrs, fmt.Errorf("ssh shutdown: %w", err))
 		}
 	}
-	if err := scheduler.Stop(shutdownCtx); err != nil {
+	schedCtx, schedCancel := context.WithTimeout(context.Background(), subsystemShutdownTimeout)
+	if err := scheduler.Stop(schedCtx); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("mirror scheduler shutdown: %w", err))
 	}
-	if err := verifyOrch.Shutdown(shutdownCtx); err != nil {
+	schedCancel()
+	verifyCtx, verifyCancel := context.WithTimeout(context.Background(), subsystemShutdownTimeout)
+	if err := verifyOrch.Shutdown(verifyCtx); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("verify orchestrator shutdown: %w", err))
 	}
+	verifyCancel()
 	if err := hookSrv.Close(); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("hook server shutdown: %w", err))
 	}

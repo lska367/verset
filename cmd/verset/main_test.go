@@ -2382,3 +2382,137 @@ func TestPprofServer_DefaultDisabledAndLoopbackOnly(t *testing.T) {
 		t.Fatalf("runServe graceful shutdown error: %v", err)
 	}
 }
+
+func TestServeGracefulShutdown_WithStateNewConnAndActiveSSE(t *testing.T) {
+	ctx := context.Background()
+	dataDir := filepath.Join(t.TempDir(), "shutdown-data")
+	t.Setenv("VERSET_DATA_DIR", dataDir)
+	t.Setenv("VERSET_HTTP_ADDR", "127.0.0.1:0")
+	t.Setenv("VERSET_SSH_ADDR", "127.0.0.1:0")
+	t.Setenv("VERSET_PPROF_ADDR", "")
+	t.Setenv("VERSET_MIRROR_DEFAULT_INTERVAL", "0")
+	t.Setenv("VERSET_LOG_LEVEL", "info")
+
+	var tokOut, tokErr bytes.Buffer
+	if err := runToken(ctx, []string{"mint", "--kind=human_cli_pat", "--operator=alice", "--json"}, &tokOut, &tokErr); err != nil {
+		t.Fatalf("mint alice PAT: %v (stderr=%s)", err, tokErr.String())
+	}
+	var patRes struct {
+		PlaintextToken string `json:"plaintext_token"`
+	}
+	if err := json.Unmarshal(tokOut.Bytes(), &patRes); err != nil || !strings.HasPrefix(patRes.PlaintextToken, "vsp_") {
+		t.Fatalf("decode PAT response: err=%v raw=%s", err, tokOut.String())
+	}
+
+	serveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var serveOut, serveErr safeBuffer
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runServe(serveCtx, nil, &serveOut, &serveErr)
+	}()
+
+	var httpAddr string
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, line := range strings.Split(serveOut.String(), "\n") {
+			if strings.Contains(line, "verset server listening") {
+				var rec struct {
+					HTTPAddr string `json:"http_addr"`
+				}
+				if json.Unmarshal([]byte(line), &rec) == nil && rec.HTTPAddr != "" {
+					httpAddr = rec.HTTPAddr
+				}
+			}
+		}
+		if httpAddr != "" {
+			break
+		}
+		select {
+		case err := <-errCh:
+			t.Fatalf("runServe exited prematurely: %v (stderr=%s)", err, serveErr.String())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if httpAddr == "" {
+		t.Fatalf("timed out waiting for http_addr in server logs:\n%s", serveOut.String())
+	}
+	baseURL := "http://" + httpAddr
+
+	// Provision a repository, agent identity, and agent capability token (vsc_).
+	stCode, rawResp := doJSONRequest(t, http.MethodPost, baseURL+"/api/v1/repositories", patRes.PlaintextToken, map[string]any{
+		"name":           "shut",
+		"visibility":     "private",
+		"default_branch": "main",
+	}, nil)
+	if stCode != http.StatusCreated {
+		t.Fatalf("POST /repositories failed (%d): %s", stCode, string(rawResp))
+	}
+
+	var agentCreated struct {
+		ID string `json:"id"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost, baseURL+"/api/v1/agents", patRes.PlaintextToken, map[string]any{
+		"slug":           "shut-sse-agent",
+		"display_name":   "Shutdown SSE Agent",
+		"agent_kind":     "local_cli",
+		"runtime_family": "codex",
+	}, &agentCreated)
+	if stCode != http.StatusCreated || agentCreated.ID == "" {
+		t.Fatalf("POST /agents failed (%d): %s", stCode, string(rawResp))
+	}
+
+	var tokenMinted struct {
+		PlaintextToken string `json:"plaintext_token"`
+	}
+	stCode, rawResp = doJSONRequest(t, http.MethodPost, baseURL+"/api/v1/repositories/alice/shut/tokens", patRes.PlaintextToken, map[string]any{
+		"token_kind":        "agent_capability",
+		"agent_identity_id": agentCreated.ID,
+		"scopes":            []string{string(domain.ScopeReadRepo)},
+	}, &tokenMinted)
+	if stCode != http.StatusCreated || !strings.HasPrefix(tokenMinted.PlaintextToken, "vsc_") {
+		t.Fatalf("POST /tokens failed (%d): %s", stCode, string(rawResp))
+	}
+
+	// 1. Open a stateful 2025-11-25 MCP session WITH standalone GET /mcp SSE enabled
+	//    and leave it open across shutdown to verify BaseContext drain cancellation.
+	sseTransport := &http.Transport{}
+	defer sseTransport.CloseIdleConnections()
+	mcpClient := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "shutdown-sse-client", Version: "0.1.0"}, nil)
+	cs, err := mcpClient.Connect(ctx, &sdkmcp.StreamableClientTransport{
+		Endpoint: baseURL + "/mcp",
+		HTTPClient: &http.Client{
+			Transport: &e2eBearerTransport{base: sseTransport, token: tokenMinted.PlaintextToken},
+		},
+		DisableStandaloneSSE: false,
+		MaxRetries:           -1,
+	}, &sdkmcp.ClientSessionOptions{ProtocolVersion: vmcp.ProtocolVersion20251125})
+	if err != nil {
+		t.Fatalf("MCP Connect (2025-11-25 SSE): %v", err)
+	}
+	defer func() { _ = cs.Close() }()
+	if _, err := cs.ListTools(ctx, nil); err != nil {
+		t.Fatalf("MCP ListTools: %v", err)
+	}
+
+	// 2. Open a raw TCP connection without sending any HTTP request bytes so the
+	//    server holds it in http.StateNew across shutdown (Go net/http Issue #22682).
+	stateNewConn, err := net.DialTimeout("tcp", httpAddr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("net.Dial %s: %v", httpAddr, err)
+	}
+	defer func() { _ = stateNewConn.Close() }()
+	time.Sleep(100 * time.Millisecond)
+
+	// Trigger graceful shutdown while both the live SSE stream and StateNew socket remain open.
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("runServe failed to shut down cleanly with active SSE + StateNew conn: %v\nstdout:\n%s\nstderr:\n%s",
+				err, serveOut.String(), serveErr.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for runServe graceful shutdown")
+	}
+}
