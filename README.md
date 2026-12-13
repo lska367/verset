@@ -42,7 +42,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/diff-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/diff-light.png" />
-    <img alt="Verset Embedded 6-Tab Web Workbench — Change Stack Diff with Agent Trace, Inline SARIF Diagnostics &amp; Suggested Changes" src="docs/assets/screenshots/diff-light.png" width="100%" />
+    <img alt="Verset GitHub-Grade Multi-Page Web UI — Change Stack Diff with Agent Trace, Inline SARIF Diagnostics &amp; Suggested Changes" src="docs/assets/screenshots/diff-light.png" width="100%" />
   </picture>
 </p>
 
@@ -59,14 +59,79 @@ Designed for 5–50 person AI-native engineering teams and self-hosted developer
 
 ## Embedded Web Workbench
 
-Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA directly inside the static Go binary (`//go:embed all:build`), styled from [DESIGN.md](DESIGN.md) with Light default and Light/Dark theme polarity, URL history routing (`tab`, `repo`, `stack_id`, `intent_id`, `change`, `ref`, `path`), dual-mode **Cookie Session (`verset_session` + `X-CSRF-Token`) / Human PAT (`vsp_*`)** authentication, a real-time **SSE Notifications drawer** (`/api/v1/events/stream`), and **6 top-level workspace tabs**:
+Verset bundles a zero-external-dependency, GitHub Primer-inspired multi-page SvelteKit SPA directly inside the static Go binary (`//go:embed all:build`), styled from [DESIGN.md](DESIGN.md) with Light default and Light/Dark theme polarity, clean History API routing, a global **`⌘K` / `/` Command Palette**, slide-over **Global Navigation Drawer**, dual-mode **Cookie Session (`verset_session` + `X-CSRF-Token`) / Human PAT (`vsp_*`)** authentication, and a real-time **SSE Notifications inbox** (`/api/v1/events/stream`).
 
-1. **Code** — Branch/Tag ref switcher (create/delete branches), directory tree browser, syntax-highlighted file viewer & XSS-safe Markdown preview, line-by-line `git blame`, paginated commit history, `base..head` compare diff viewer, `.tar.gz`/`.zip` archive downloads, lexical code search, `AGENTS.md` viewer, and persistent `Repo Memory` viewer/editor.
-2. **Change Stacks** — Stacked `jj` changes with Unified/Split diff toggle, Structural Outline jump bar, persistent per-file Viewed checkboxes, inline **SARIF** diagnostic annotations, threaded comments (`parent_comment_id`) with Reply/Resolve & one-click **Apply Suggestion** (`suggested_patch` / `` ```suggestion ``), Close/Reopen/Rebase onto Trunk actions, Best-of-N candidate rank/winner selection, `CODEOWNERS` badges, Cobertura coverage & image/binary artifact inspection, and Ed25519 DSSE signature verification before atomic HITL-2 merge.
-3. **Intents & Plan Gate** — Spec Markdown rendering, linked `ChangeStack` jumps with Best-of-N winner badges, interactive **Multi-Step Plan Editor** (`order`, `title`, `rationale`, `files`, `depends_on_orders`), and HITL-1 plan approval unlocking scoped agent write globs.
-4. **Releases & Tags** — Release management (Draft / Pre-release / Published / **Immutable DSSE-Signed**), Markdown release notes, content-addressed asset upload & download counters, one-way **Lock Immutable** workflow (protecting release tags in Git `pre-receive` even from admins), and Git Tags management.
-5. **Settings & Access** — Full `RepoPolicy` governance (`protected_branches`, `sensitive_path_globs`, `read_deny_path_globs`, `debounce_window_sec`, `allow_clean_agents_md_edit`, `secret_scan_push_enabled`, `require_attestation_on_merge`, `require_codeowners`), upstream Mirror config + opt-in bidirectional `Push Trunk` / `Sync Stack PR Upstream`, scoped `vsc_*` agent capability tokens & `vsp_*` human PATs, registered `AgentIdentity` management, SSH public keys, admin Users & Passwords, Organizations/Teams/Repo Collaborators & Teams, Outbound Webhooks with delivery history & redelivery, Archive toggle, and Danger Zone repository deletion.
-6. **Audit Ledger** — Append-only SQLite trigger-protected security, taint, verification, review, and merge event trail with `since`/`until` filtering, global admin view toggle, and authenticated **Export CSV** / **Export JSON**.
+### Global Platform Surfaces
+
+- **Home Dashboard (`/`)** — 3-column GitHub-style command center with Top Repositories & Organizations rail, KPI strip (repositories, pending HITL-1/2 gates, tainted tokens, 24h GenAI spend), unified Activity & Agent Run feed, Needs Your Review queue, Coding Agents & Taint radar, and Inbox preview.
+- **Coding Agent Mission Control (`/agents`)** — Cross-repository operations hub featuring live KPIs, prioritized **HITL-1 Plan Gate & HITL-2 Stack Review Queue**, **Taint Radar & Capability Tokens** (with live token/USD quota meters and one-click operator untaint/revoke), **Agent Fleet** management, and a one-click **Connect Kit** (Claude Code, Cursor/VS Code, Codex/MCP `2026-07-28`, local `stdio`, and AGit push snippets).
+- **Repositories Directory (`/repositories`) & Global Search (`/search`)** — Full directory with visibility/organization/archive/sort filters plus unified cross-repository search across **Code, Repositories, Change Stacks, Intents, Organizations, and People** (also reachable anywhere via `⌘K` / `/`).
+- **Organizations & Nested Teams (`/orgs`, `/orgs/:org`)** — Multi-org directory and dedicated organization workspaces with Repositories, People, hierarchical **Nested Teams** tree (`parent_team_id`) with per-repo permission grants, and Organization Settings.
+- **People Directory (`/people`, `/people/:username`), Notifications (`/notifications`), Account Settings (`/settings`) & Global Audit (`/audit`)** — Human operator directory, user profiles, filterable notifications inbox, self-service profile/password/SSH keys/`vsp_*` PAT management, and global admin immutable audit ledger.
+
+### Repository Workspace (`/:owner/:repo` — 7 GitHub-Style Tabs)
+
+1. **Code** — 2-column GitHub Code Browser with branch/tag ref switcher, `<> Code` Clone/SSH/AGit/MCP popover, syntax-highlighted file viewer & XSS-safe rendered `README.md`, **About & Coding Agent Context sidebar** (`AGENTS.md`, `CODEOWNERS`, Repo Memory, latest stable/immutable release), line-by-line `git blame`, commit history, `base..head` compare diff, `.tar.gz`/`.zip` archive downloads, lexical code search, and persistent `Repo Memory` editor.
+2. **Intents** — Spec Markdown rendering, linked Best-of-N `ChangeStack` jumps with side-by-side comparison trigger, interactive **Multi-Step Plan Editor** (`order`, `title`, `rationale`, `files`, `depends_on_orders`), and **HITL-1 Plan Gate** unlocking scoped agent write globs.
+3. **Change Stacks** — Visual **Stack Graph (`jj` spine)**, **Authorship & Agent Trace Attribution** bar (`AI` / `Mixed` / `Human`), sticky **Diff File Tree sidebar**, Unified/Split diff toggle, Structural Outline jump bar, persistent per-file Viewed checkboxes, inline **SARIF** diagnostics, threaded comments (`parent_comment_id`) with Reply/Resolve & one-click **Apply Suggestion**, Close/Reopen/Rebase onto Trunk actions, **Best-of-N Side-by-Side Comparison Modal** (`GET .../compare-stacks`), `CODEOWNERS` badges, Cobertura coverage, and Ed25519 DSSE signature verification before atomic HITL-2 merge.
+4. **Agent Runs** — GitHub Actions-style execution ledger combining **OTel GenAI** agent runs (tokens, prompt cache hit rate, USD spend, trajectories) and **VerificationBundles** (tests, Cobertura coverage deltas, SARIF counts, DSSE v1 status).
+5. **Releases** — Release management (Draft / Pre-release / Published / **Immutable DSSE-Signed**), Markdown release notes, content-addressed asset upload & download counters, one-way **Lock Immutable** workflow (protecting release tags in Git `pre-receive` even from admins), and Git Tags management.
+6. **Security** — Repository **Security & Zero-Trust Hub** uniting scoped `vsc_*` capability tokens (with sticky taint & budget meters), `RepoPolicy` guardrails (`secret_scan_push_enabled`, `read_deny_path_globs`, `sensitive_path_globs`, `protected_branches`, `require_attestation_on_merge`, `require_codeowners`), and the append-only **Immutable Audit Ledger** (`/:owner/:repo/audit`) with date/severity filtering and CSV/JSON export.
+7. **Settings** — General repository configuration, Collaborators & Teams access control, Upstream Git Mirror + opt-in bidirectional sync/push, Outbound Webhooks with delivery history & redelivery, Archive toggle, and Danger Zone deletion.
+
+### Home Dashboard & Coding Agent Mission Control
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Home Dashboard (<code>/</code>)</strong><br />
+      <sub>3-column GitHub-style command center with Top Repositories, Organizations, Pending HITL-1/2 queue, Tainted Token radar, and live Activity &amp; Agent Feed.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/home-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/home-light.png" />
+        <img alt="Verset Home Dashboard — Top Repositories, HITL Review Queue, Taint Radar &amp; Live Activity Feed" src="docs/assets/screenshots/home-light.png" width="100%" />
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Coding Agent Mission Control (<code>/agents</code>)</strong><br />
+      <sub>Cross-repo HITL-1/2 approval queue, sticky-taint radar with live token/USD budget meters, agent fleet registry, and one-click MCP <code>2026-07-28</code> Connect Kit.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/agents-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/agents-light.png" />
+        <img alt="Verset Coding Agent Mission Control — HITL Approval Queue, Taint Radar &amp; GenAI Cost Telemetry" src="docs/assets/screenshots/agents-light.png" width="100%" />
+      </picture>
+    </td>
+  </tr>
+</table>
+
+### Organizations, Nested Teams & Global Platform Search
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Organizations &amp; Hierarchical Nested Teams (<code>/orgs/:org/teams</code>)</strong><br />
+      <sub>Multi-org workspaces with nested parent/child team trees, role management, and granular team-to-repository permission grants.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/orgs-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/orgs-light.png" />
+        <img alt="Verset Organizations &amp; Nested Teams Tree with Member &amp; Repository Permission Grants" src="docs/assets/screenshots/orgs-light.png" width="100%" />
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Global Cross-Repo Search (<code>/search</code> &amp; <code>⌘K</code> Palette)</strong><br />
+      <sub>RBAC-aware search spanning Code, Repositories, Change Stacks, Intents, Organizations, and People while honoring <code>read_deny_path_globs</code>.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/search-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/search-light.png" />
+        <img alt="Verset Global Search across Code, Repositories, Change Stacks, Intents, Organizations &amp; People" src="docs/assets/screenshots/search-light.png" width="100%" />
+      </picture>
+    </td>
+  </tr>
+</table>
 
 ### Verification Evidence, Ed25519 DSSE Attestations & OTel AgentRun Timeline
 
@@ -158,6 +223,16 @@ Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA 
     </tr>
     <tr>
       <td width="50%" align="center">
+        <strong>Light Mode — Home Dashboard</strong><br /><br />
+        <img alt="Verset Home Dashboard Light Mode" src="docs/assets/screenshots/home-light.png" width="100%" />
+      </td>
+      <td width="50%" align="center">
+        <strong>Dark Mode — Coding Agent Mission Control</strong><br /><br />
+        <img alt="Verset Coding Agent Mission Control Dark Mode" src="docs/assets/screenshots/agents-dark.png" width="100%" />
+      </td>
+    </tr>
+    <tr>
+      <td width="50%" align="center">
         <strong>Light Mode — Code Browser</strong><br /><br />
         <img alt="Verset Code Browser Light Mode" src="docs/assets/screenshots/code-light.png" width="100%" />
       </td>
@@ -191,7 +266,7 @@ Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA 
 
 ## Single-Node Architecture & Verified Footprint
 
-- **Control Plane**: Single static Go binary (`cmd/verset`, Go `1.26+`, `CGO_ENABLED=0`) bundling embedded SQLite WAL (**schema v2, 28 tables** via `modernc.org/sqlite` + `goose/v3`), `chi/v5` HTTP router, SSH Git gateway (`golang.org/x/crypto/ssh`), write-locked `git` + `jj` engine (`jj >= 0.48.0`, `git >= 2.42.0`), dual-mode `/mcp` + `stdio` server, SSE/webhook event dispatcher, Prometheus `/metrics` + OpenAPI 3.1, and embedded 6-tab SvelteKit SPA (`web/build/`).
+- **Control Plane**: Single static Go binary (`cmd/verset`, Go `1.26+`, `CGO_ENABLED=0`) bundling embedded SQLite WAL (**schema v2, 28 tables** via `modernc.org/sqlite` + `goose/v3`), `chi/v5` HTTP router, SSH Git gateway (`golang.org/x/crypto/ssh`), write-locked `git` + `jj` engine (`jj >= 0.48.0`, `git >= 2.42.0`), dual-mode `/mcp` + `stdio` server, SSE/webhook event dispatcher, Prometheus `/metrics` + OpenAPI 3.1, and embedded multi-page SvelteKit SPA (`web/build/`, global platform views + 7-tab repository workspace).
 - **Permissive-Only Supply Chain (ADR-004)**: 100% Apache-2.0 / MIT / BSD / ISC / Unlicense / 0BSD across all Go modules and NPM packages (verified via `./scripts/license-audit.sh`).
 - **Unified Runtime Storage**: All state lives under `$VERSET_DATA_DIR` (default `/var/lib/verset`): `db/verset.db`, `repos/`, `blobs/sha256/` (with scheduled & CLI GC), `keys/attestation_ed25519.pem`, `tmp/`, and `backups/`.
 - **Verified Container Footprint** (`./scripts/e2e-container.sh` on `debian:trixie-slim`, `--memory=1536m --cpus=2`, `schema_version=2`, `git 2.47.3`, `jj 0.48.0`):
@@ -458,7 +533,7 @@ Verset exposes a zero-trust MCP server over both **Streamable HTTP** (`http://lo
 
 ## REST API, Observability & Events
 
-- **Full REST API v1 (`/api/v1/*`)**: Covers browser session auth (`/auth/login`, `/auth/logout`, `/auth/session`), users/passwords/SSH keys/PATs (`/users`, `/me/ssh-keys`, `/tokens/pat`), organizations/teams/repo collaborators (`/orgs`, `/teams`, `/collaborators`), repositories & upstream/bidirectional mirrors (`/repositories`, `/mirror`, `/mirror/sync`, `/mirror/push`), intents & HITL-1 plans, stacks/diffs/reviews/comments/suggested-changes/Best-of-N selection, OTLP traces & agent runs (`/otel/v1/traces`, `/agent-runs`), verifications & Ed25519 DSSE attestations (`/verifications`, `/verification-bundles/{bundle_id}/ingest`), code browser/blame/commits/branches/tags/compare/archive/codeowners/agents-md/search (`/tree`, `/blob`, `/blame`, `/commits`, `/branches`, `/tags`, `/compare`, `/archive/*`, `/codeowners`, `/agents-md`, `/search`), persistent repo memory (`/memory`), immutable releases & assets (`/releases`), outbound webhooks & deliveries (`/webhooks`), notifications (`/notifications`), real-time SSE (`/events/stream`), and repo/global audit export (`/audit-events?since=&until=&format=csv|json`).
+- **Full REST API v1 (`/api/v1/*`)**: Covers browser session auth (`/auth/login`, `/auth/logout`, `/auth/session`), users/profiles/passwords/SSH keys/PATs (`/users`, `/users/{id}/profile`, `/me/ssh-keys`, `/tokens/pat`), organizations/nested teams/repo collaborators (`/orgs`, `/orgs/{org}/repositories`, `/teams`, `/collaborators`), repositories & upstream/bidirectional mirrors (`/repositories`, `/mirror`, `/mirror/sync`, `/mirror/push`), global cross-repo search (`/search`), Coding Agent Mission Control (`/mission-control`), intents, HITL-1 plans & Best-of-N side-by-side comparison (`/intents/{id}/compare-stacks`), stacks/diffs/reviews/comments/suggested-changes/Best-of-N selection, OTLP traces & agent runs (`/otel/v1/traces`, `/agent-runs`, `/runs`), verifications & Ed25519 DSSE attestations (`/verifications`, `/verification-bundles/{bundle_id}/ingest`), code browser/blame/commits/branches/tags/compare/archive/codeowners/agents-md/search (`/tree`, `/blob`, `/blame`, `/commits`, `/branches`, `/tags`, `/compare`, `/archive/*`, `/codeowners`, `/agents-md`, `/search`), persistent repo memory (`/memory`), immutable releases & assets (`/releases`), outbound webhooks & deliveries (`/webhooks`), notifications (`/notifications`), real-time SSE (`/events/stream`), and repo/global audit export (`/audit-events?since=&until=&format=csv|json`).
 - **Persistent Idempotency**: `POST` mutations honor the `Idempotency-Key` header backed by SQLite (`idempotency_records`, 24h TTL) + in-memory cache, returning `409 IDEMPOTENCY_CONFLICT` on request body hash mismatch across server restarts.
 - **OpenAPI 3.1 Spec**: Served live at `GET /api/v1/openapi.json`.
 - **Prometheus Metrics**: Pure-Go `sync/atomic` exposition v0.0.4 served at `GET /metrics` and `GET /api/v1/metrics` (`verset_http_requests_total`, `verset_http_request_duration_seconds_{sum,count}`, `verset_sse_active_connections`, `verset_sse_connections_total`, `go_goroutines`, `go_memstats_*`, `go_gc_cycles_total`, and control-plane gauges `verset_repositories_total`, `verset_stacks_total`, `verset_stacks_open_total`, `verset_verifications_total`, `verset_audit_events_total`).
@@ -535,7 +610,7 @@ sudo systemctl enable --now verset
 
 ## Roadmap (Remaining Phase 2 / 3 Work)
 
-Verset's single-node platform (schema v2, RBAC, sessions, code browser, immutable DSSE releases, SSRF-hardened `allowlist_proxy`, SARIF/Cobertura, MCP HTTP/stdio with 8 resources / 14 tools / 3 prompts, SSE/webhooks/notifications, Prometheus `/metrics`, OpenAPI, and 6-tab Web UI) is implemented and verified. Larger multi-node and hardware-isolation items intentionally remain for Phase 2 / Phase 3:
+Verset's single-node platform (schema v2, RBAC, sessions, multi-page GitHub-grade Web UI with Coding Agent Mission Control, Global Search, Organizations/Nested Teams, People Directory, 7-tab Repository Workspace, immutable DSSE releases, SSRF-hardened `allowlist_proxy`, SARIF/Cobertura, MCP HTTP/stdio with 8 resources / 14 tools / 3 prompts, SSE/webhooks/notifications, Prometheus `/metrics`, and OpenAPI) is implemented and verified. Larger multi-node and hardware-isolation items intentionally remain for Phase 2 / Phase 3:
 
 - **Hardware-Virtualized Sandboxes**: Bare-metal KVM **Firecracker MicroVMs** (`SnapshotCapableProvider` interface is already defined in `internal/verify`) and Kubernetes **Kata Containers**.
 - **Scale-Out Storage & Database**: **PostgreSQL** HA backend (schema already avoids SQLite-only dialect lock-in) and **S3 / MinIO** object storage for blobs and release assets.

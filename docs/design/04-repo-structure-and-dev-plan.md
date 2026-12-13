@@ -62,7 +62,7 @@ verset/                                     # Verset 仓库根目录
 │   ├── api/                                # [规范包] chi v5 路由、全量 /api/v1/* REST 控制器、持久化 Idempotency-Key、Prometheus /metrics、OpenAPI 3.1 与 SSE
 │   ├── verify/                             # [规范包] SandboxProvider、SSRF 加固 allowlist_proxy、Ed25519 in-toto DSSE v1 签章与 SARIF/Cobertura 解析
 │   └── hitl/                               # [规范包] HITL-1 Plan Gate、Stack 生命周期/Rebase/Best-of-N、Suggested Changes、DSSE/CODEOWNERS 合并门禁与事件发射
-├── web/                                    # [规范包] SvelteKit 2 (Svelte 5) + Tailwind 3 + Vite 7 6 标签工作台（//go:embed all:build）
+├── web/                                    # [规范包] SvelteKit 2 (Svelte 5) + Tailwind 3 + Vite 7 GitHub 级多页 Web 控制台与 7 标签仓库工作台（//go:embed all:build）
 │   ├── embed.go                            # //go:embed all:build 对外暴露 fs.FS 与 SPA Handler
 │   ├── scripts/audit-npm-licenses.mjs      # ADR-004 NPM 全依赖树 Permissive 门禁脚本
 │   ├── package.json
@@ -76,7 +76,7 @@ verset/                                     # Verset 仓库根目录
 │   ├── assets/
 │   │   ├── verset-mark.svg                 # 独立品牌图标（64px/128px）
 │   │   ├── verset-logo-{light,dark}.svg    # Light / Dark 双极性品牌 Wordmark
-│   │   └── screenshots/                    # 14 张 2880×1800 Light/Dark 实景工作台截图（code/diff/workbench/intents/releases/tokens/audit）
+│   │   └── screenshots/                    # 22 张 2880×1800 Light/Dark 实景截图（home/agents/orgs/search/code/diff/workbench/intents/releases/tokens/audit）
 │   └── design/                             # 00–04 架构决策、Schema、VCS、MCP/API 与研发计划规范文档
 ├── scripts/
 │   ├── license-audit.sh                    # ADR-004 Go + NPM 双栈许可证红线检查脚本
