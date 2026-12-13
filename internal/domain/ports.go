@@ -329,6 +329,35 @@ type GlobalAuditStore interface {
 	ListGlobalAuditEvents(ctx context.Context, filter AuditEventFilter) ([]AuditEvent, string, error)
 }
 
+// PlatformQueryStore exposes RBAC-filtered multi-page platform read models:
+// repository directory summaries, global search, organization/people profiles,
+// Coding Agent Mission Control telemetry, and Best-of-N candidate comparisons.
+type PlatformQueryStore interface {
+	ListRepositoriesWithSummary(ctx context.Context, filter RepoListFilter) ([]RepositorySummary, error)
+	SearchStacksAccessible(ctx context.Context, userID string, isAdmin bool, query string, limit int) ([]StackSearchHit, error)
+	SearchIntentsAccessible(ctx context.Context, userID string, isAdmin bool, query string, limit int) ([]IntentSearchHit, error)
+	SearchOrganizations(ctx context.Context, userID string, isAdmin bool, query string, limit int) ([]OrganizationSummary, error)
+	SearchUsers(ctx context.Context, query string, role string, status string, limit int) ([]UserSummary, error)
+
+	ListOrganizationsSummary(ctx context.Context, userID string, isAdmin bool) ([]OrganizationSummary, error)
+	GetOrganizationSummaryBySlug(ctx context.Context, slug, userID string, isAdmin bool) (*OrganizationSummary, error)
+	ListRepositoriesByOrg(ctx context.Context, orgID, userID string, isAdmin bool) ([]RepositorySummary, error)
+	GetUserByUsernameOrID(ctx context.Context, idOrUsername string) (*User, error)
+	ListOrganizationMembershipsForUser(ctx context.Context, userID string) ([]OrganizationMembershipView, error)
+	ListTeamMembershipsForUser(ctx context.Context, userID string) ([]TeamMembershipView, error)
+
+	ListRepoAgentRuns(ctx context.Context, repoID string, limit int) ([]AgentRun, error)
+	ListRepoVerificationBundles(ctx context.Context, repoID string, limit int) ([]VerificationBundle, error)
+	ListPendingPlanIntentsAccessible(ctx context.Context, userID string, isAdmin bool, limit int) ([]MissionIntentItem, error)
+	ListPendingReviewStacksAccessible(ctx context.Context, userID string, isAdmin bool, limit int) ([]MissionStackItem, error)
+	ListActiveCapabilityTokensAccessible(ctx context.Context, userID string, isAdmin bool, limit int) ([]MissionTokenItem, error)
+	ListRecentAgentRunsAccessible(ctx context.Context, userID string, isAdmin bool, limit int) ([]MissionAgentRunItem, error)
+	ListRecentAuditEventsAccessible(ctx context.Context, userID string, isAdmin bool, limit int) ([]AuditEvent, error)
+	GetMissionControlMetrics(ctx context.Context, userID string, isAdmin bool) (*MissionControlSummary, error)
+
+	CompareIntentStacks(ctx context.Context, repoID, intentID string) ([]BestOfNCandidate, error)
+}
+
 // ExtendedStore aggregates the backwards-compatible Store with all Phase 2/3 feature stores.
 type ExtendedStore interface {
 	Store
@@ -348,4 +377,5 @@ type ExtendedStore interface {
 	IdempotencyStore
 	RepoMemoryStore
 	GlobalAuditStore
+	PlatformQueryStore
 }
