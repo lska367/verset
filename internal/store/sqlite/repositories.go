@@ -14,23 +14,38 @@ const repoColumns = `
 	storage_rel_path, agents_md_sha256, agents_md_cached, policy_json,
 	mirror_enabled, mirror_upstream_url, mirror_auth_kind, mirror_auth_ref,
 	mirror_interval_sec, mirror_last_synced_at, mirror_last_status, mirror_last_error,
-	head_commit_sha, jj_last_op_id, is_archived, created_at, updated_at`
+	head_commit_sha, jj_last_op_id, is_archived,
+	org_id, mirror_provider, mirror_upstream_trunk_branch,
+	mirror_webhook_secret_ref, mirror_bidirectional, mirror_remote_api_base,
+	created_at, updated_at`
+
+const repoColumnsAliased = `
+	r.id, r.owner_id, r.owner_slug, r.name, r.description, r.visibility, r.default_branch,
+	r.storage_rel_path, r.agents_md_sha256, r.agents_md_cached, r.policy_json,
+	r.mirror_enabled, r.mirror_upstream_url, r.mirror_auth_kind, r.mirror_auth_ref,
+	r.mirror_interval_sec, r.mirror_last_synced_at, r.mirror_last_status, r.mirror_last_error,
+	r.head_commit_sha, r.jj_last_op_id, r.is_archived,
+	r.org_id, r.mirror_provider, r.mirror_upstream_trunk_branch,
+	r.mirror_webhook_secret_ref, r.mirror_bidirectional, r.mirror_remote_api_base,
+	r.created_at, r.updated_at`
 
 func scanRepository(sc rowScanner) (*domain.Repository, error) {
 	var (
-		r                  domain.Repository
-		visibility         string
-		agentsMDSHA        sql.NullString
-		mirrorEnabled      int
-		mirrorURL          sql.NullString
-		mirrorAuthKind     string
-		mirrorAuthRef      sql.NullString
-		mirrorLastSyncedAt sql.NullString
-		mirrorLastStatus   string
-		mirrorLastError    sql.NullString
-		headCommitSHA      sql.NullString
-		jjLastOpID         sql.NullString
-		isArchived         int
+		r                   domain.Repository
+		visibility          string
+		agentsMDSHA         sql.NullString
+		mirrorEnabled       int
+		mirrorURL           sql.NullString
+		mirrorAuthKind      string
+		mirrorAuthRef       sql.NullString
+		mirrorLastSyncedAt  sql.NullString
+		mirrorLastStatus    string
+		mirrorLastError     sql.NullString
+		headCommitSHA       sql.NullString
+		jjLastOpID          sql.NullString
+		isArchived          int
+		orgID               sql.NullString
+		mirrorBidirectional int
 	)
 	err := sc.Scan(
 		&r.ID,
@@ -55,6 +70,12 @@ func scanRepository(sc rowScanner) (*domain.Repository, error) {
 		&headCommitSHA,
 		&jjLastOpID,
 		&isArchived,
+		&orgID,
+		&r.MirrorProvider,
+		&r.MirrorUpstreamTrunkBranch,
+		&r.MirrorWebhookSecretRef,
+		&mirrorBidirectional,
+		&r.MirrorRemoteAPIBase,
 		&r.CreatedAt,
 		&r.UpdatedAt,
 	)
@@ -73,6 +94,8 @@ func scanRepository(sc rowScanner) (*domain.Repository, error) {
 	r.HeadCommitSHA = strPtr(headCommitSHA)
 	r.JJLastOpID = strPtr(jjLastOpID)
 	r.IsArchived = isArchived == 1
+	r.OrgID = strPtr(orgID)
+	r.MirrorBidirectional = mirrorBidirectional == 1
 	return &r, nil
 }
 
@@ -95,8 +118,11 @@ func (s *Store) CreateRepository(ctx context.Context, repo *domain.Repository) e
 			storage_rel_path, agents_md_sha256, agents_md_cached, policy_json,
 			mirror_enabled, mirror_upstream_url, mirror_auth_kind, mirror_auth_ref,
 			mirror_interval_sec, mirror_last_synced_at, mirror_last_status, mirror_last_error,
-			head_commit_sha, jj_last_op_id, is_archived, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			head_commit_sha, jj_last_op_id, is_archived,
+			org_id, mirror_provider, mirror_upstream_trunk_branch,
+			mirror_webhook_secret_ref, mirror_bidirectional, mirror_remote_api_base,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		repo.ID,
 		repo.OwnerID,
 		repo.OwnerSlug,
@@ -119,6 +145,12 @@ func (s *Store) CreateRepository(ctx context.Context, repo *domain.Repository) e
 		nullStr(repo.HeadCommitSHA),
 		nullStr(repo.JJLastOpID),
 		boolToInt(repo.IsArchived),
+		nullStr(repo.OrgID),
+		repo.MirrorProvider,
+		repo.MirrorUpstreamTrunkBranch,
+		repo.MirrorWebhookSecretRef,
+		boolToInt(repo.MirrorBidirectional),
+		repo.MirrorRemoteAPIBase,
 		repo.CreatedAt,
 		repo.UpdatedAt,
 	)
@@ -214,6 +246,12 @@ func (s *Store) UpdateRepository(ctx context.Context, repo *domain.Repository) e
 			head_commit_sha = ?,
 			jj_last_op_id = ?,
 			is_archived = ?,
+			org_id = ?,
+			mirror_provider = ?,
+			mirror_upstream_trunk_branch = ?,
+			mirror_webhook_secret_ref = ?,
+			mirror_bidirectional = ?,
+			mirror_remote_api_base = ?,
 			updated_at = ?
 		WHERE id = ?`,
 		repo.OwnerID,
@@ -237,6 +275,12 @@ func (s *Store) UpdateRepository(ctx context.Context, repo *domain.Repository) e
 		nullStr(repo.HeadCommitSHA),
 		nullStr(repo.JJLastOpID),
 		boolToInt(repo.IsArchived),
+		nullStr(repo.OrgID),
+		repo.MirrorProvider,
+		repo.MirrorUpstreamTrunkBranch,
+		repo.MirrorWebhookSecretRef,
+		boolToInt(repo.MirrorBidirectional),
+		repo.MirrorRemoteAPIBase,
 		repo.UpdatedAt,
 		repo.ID,
 	)
@@ -244,4 +288,82 @@ func (s *Store) UpdateRepository(ctx context.Context, repo *domain.Repository) e
 		return mapErr(err)
 	}
 	return requireAffected(res)
+}
+
+// DeleteRepository removes a repository record by UUIDv7 ID (cascading dependent records).
+func (s *Store) DeleteRepository(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("%w: repository id is required", domain.ErrInvalidInput)
+	}
+	res, err := s.w().ExecContext(ctx, `DELETE FROM repositories WHERE id = ?`, id)
+	if err != nil {
+		return mapErr(err)
+	}
+	return requireAffected(res)
+}
+
+// ListRepositoriesAccessibleByUser lists all repositories visible to userID ordered newest-first.
+// When isAdmin is true, all repositories are returned. When userID is empty and not admin, only
+// public repositories are returned. Otherwise, returns public, internal, owned, direct collaborator,
+// team-granted (including ancestor teams), and owning-organization member repositories.
+func (s *Store) ListRepositoriesAccessibleByUser(ctx context.Context, userID string, isAdmin bool) ([]domain.Repository, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	switch {
+	case isAdmin:
+		rows, err = s.r().QueryContext(ctx, `SELECT `+repoColumns+` FROM repositories ORDER BY id DESC`)
+	case strings.TrimSpace(userID) == "":
+		rows, err = s.r().QueryContext(ctx, `SELECT `+repoColumns+` FROM repositories WHERE visibility = 'public' ORDER BY id DESC`)
+	default:
+		rows, err = s.r().QueryContext(ctx, `
+			WITH RECURSIVE user_teams(team_id) AS (
+				SELECT team_id FROM team_members WHERE user_id = ?
+				UNION
+				SELECT t.parent_team_id
+				FROM teams t
+				JOIN user_teams ut ON t.team_id = ut.team_id
+				WHERE t.parent_team_id IS NOT NULL
+			)
+			SELECT `+repoColumnsAliased+`
+			FROM repositories r
+			WHERE r.visibility IN ('public', 'internal')
+			   OR r.owner_id = ?
+			   OR EXISTS (
+			       SELECT 1 FROM repository_collaborators rc
+			       WHERE rc.repo_id = r.id AND rc.user_id = ?
+			   )
+			   OR EXISTS (
+			       SELECT 1 FROM repository_teams rt
+			       JOIN user_teams ut ON ut.team_id = rt.team_id
+			       WHERE rt.repo_id = r.id
+			   )
+			   OR (
+			       r.org_id IS NOT NULL AND EXISTS (
+			           SELECT 1 FROM organization_members om
+			           WHERE om.org_id = r.org_id AND om.user_id = ?
+			       )
+			   )
+			ORDER BY r.id DESC`,
+			userID, userID, userID, userID,
+		)
+	}
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []domain.Repository
+	for rows.Next() {
+		item, err := scanRepository(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr(err)
+	}
+	return out, nil
 }

@@ -198,7 +198,8 @@ func (b *BlobStore) StatBlob(ctx context.Context, sha256Hex string) (bool, int64
 }
 
 // ReferencedBlobDigests queries the active SHA-256 index across agent_runs,
-// verification_bundles (stdout, stderr, attestation, artifacts_json), and context_snapshots.
+// verification_bundles (stdout, stderr, attestation, artifacts_json), context_snapshots,
+// release_assets, and releases attestations.
 func (s *Store) ReferencedBlobDigests(ctx context.Context) (map[string]struct{}, error) {
 	rows, err := s.r().QueryContext(ctx, `
 		SELECT DISTINCT sha256 FROM (
@@ -235,6 +236,18 @@ func (s *Store) ReferencedBlobDigests(ctx context.Context) (map[string]struct{},
 			SELECT snapshot_blob_sha256 AS sha256
 			FROM context_snapshots
 			WHERE snapshot_blob_sha256 IS NOT NULL
+
+			UNION ALL
+
+			SELECT blob_sha256 AS sha256
+			FROM release_assets
+			WHERE blob_sha256 IS NOT NULL AND blob_sha256 != ''
+
+			UNION ALL
+
+			SELECT attestation_blob_sha256 AS sha256
+			FROM releases
+			WHERE attestation_blob_sha256 IS NOT NULL AND attestation_blob_sha256 != ''
 		)`)
 	if err != nil {
 		return nil, mapErr(err)

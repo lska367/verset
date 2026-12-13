@@ -570,6 +570,128 @@ func (o AuditOutcome) Valid() bool {
 	}
 }
 
+// OrgRole classifies a user's role within an Organization.
+type OrgRole string
+
+const (
+	OrgRoleOwner      OrgRole = "owner"
+	OrgRoleMaintainer OrgRole = "maintainer"
+	OrgRoleMember     OrgRole = "member"
+)
+
+func (r OrgRole) Valid() bool {
+	switch r {
+	case OrgRoleOwner, OrgRoleMaintainer, OrgRoleMember:
+		return true
+	default:
+		return false
+	}
+}
+
+// TeamRole classifies a user's role within an Organization Team.
+type TeamRole string
+
+const (
+	TeamRoleMaintainer TeamRole = "maintainer"
+	TeamRoleMember     TeamRole = "member"
+)
+
+func (r TeamRole) Valid() bool {
+	switch r {
+	case TeamRoleMaintainer, TeamRoleMember:
+		return true
+	default:
+		return false
+	}
+}
+
+// RepoPermission represents the ordered repository access permission level.
+type RepoPermission string
+
+const (
+	RepoPermissionNone     RepoPermission = ""
+	RepoPermissionRead     RepoPermission = "read"
+	RepoPermissionTriage   RepoPermission = "triage"
+	RepoPermissionWrite    RepoPermission = "write"
+	RepoPermissionMaintain RepoPermission = "maintain"
+	RepoPermissionAdmin    RepoPermission = "admin"
+)
+
+// Valid reports whether p is a valid persisted repository permission (excludes RepoPermissionNone).
+func (p RepoPermission) Valid() bool {
+	switch p {
+	case RepoPermissionRead, RepoPermissionTriage, RepoPermissionWrite, RepoPermissionMaintain, RepoPermissionAdmin:
+		return true
+	default:
+		return false
+	}
+}
+
+// Rank returns the ordinal rank of a RepoPermission (0=none, 1=read .. 5=admin).
+func (p RepoPermission) Rank() int {
+	switch p {
+	case RepoPermissionRead:
+		return 1
+	case RepoPermissionTriage:
+		return 2
+	case RepoPermissionWrite:
+		return 3
+	case RepoPermissionMaintain:
+		return 4
+	case RepoPermissionAdmin:
+		return 5
+	default:
+		return 0
+	}
+}
+
+// AtLeast reports whether p satisfies or exceeds the required RepoPermission level.
+func (p RepoPermission) AtLeast(required RepoPermission) bool {
+	return p.Rank() >= required.Rank()
+}
+
+// MaxRepoPermission returns the higher-ranked of two repository permissions.
+func MaxRepoPermission(a, b RepoPermission) RepoPermission {
+	if b.Rank() > a.Rank() {
+		return b
+	}
+	return a
+}
+
+// OrgRoleToRepoPermission maps an organization membership role to its baseline
+// repository permission on organization-owned repositories.
+func OrgRoleToRepoPermission(role OrgRole) RepoPermission {
+	switch role {
+	case OrgRoleOwner:
+		return RepoPermissionAdmin
+	case OrgRoleMaintainer:
+		return RepoPermissionMaintain
+	case OrgRoleMember:
+		return RepoPermissionRead
+	default:
+		return RepoPermissionNone
+	}
+}
+
+// DiagnosticSeverity classifies a structured verification diagnostic finding.
+type DiagnosticSeverity string
+
+const (
+	DiagnosticSeverityError   DiagnosticSeverity = "error"
+	DiagnosticSeverityWarning DiagnosticSeverity = "warning"
+	DiagnosticSeverityNotice  DiagnosticSeverity = "notice"
+	DiagnosticSeverityInfo    DiagnosticSeverity = "info"
+)
+
+func (s DiagnosticSeverity) Valid() bool {
+	switch s {
+	case DiagnosticSeverityError, DiagnosticSeverityWarning, DiagnosticSeverityNotice, DiagnosticSeverityInfo:
+		return true
+	default:
+		return false
+	}
+}
+
 // DefaultCapabilityScopes lists the default scopes assigned to newly issued capability tokens.
 var DefaultCapabilityScopes = []Scope{
 	ScopeReadRepo,

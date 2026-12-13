@@ -165,3 +165,187 @@ type Store interface {
 	Ping(ctx context.Context) error
 	Close() error
 }
+
+// UserAdminStore extends UserStore with administrative listing, deletion, and credential updates.
+type UserAdminStore interface {
+	ListUsers(ctx context.Context, cursor string, limit int) ([]User, string, error)
+	DeleteUser(ctx context.Context, userID string) error
+	UpdateUserPasswordHash(ctx context.Context, userID string, passwordHash *string, updatedAt string) error
+	UpdateUserSSHKeys(ctx context.Context, userID string, sshPublicKeysJSON string, updatedAt string) error
+}
+
+// SessionStore manages browser/cookie user login sessions.
+type SessionStore interface {
+	CreateSession(ctx context.Context, session *UserSession) error
+	GetSessionByID(ctx context.Context, sessionID string) (*UserSession, error)
+	GetSessionByTokenHash(ctx context.Context, tokenHash string) (*UserSession, error)
+	ListSessionsByUser(ctx context.Context, userID string) ([]UserSession, error)
+	RevokeSession(ctx context.Context, sessionID string, revokedAt string) error
+	RevokeAllUserSessions(ctx context.Context, userID string, revokedAt string) error
+	DeleteExpiredSessions(ctx context.Context, nowUTC string) (int64, error)
+}
+
+// AgentAdminStore extends AgentIdentityStore with mutation support.
+type AgentAdminStore interface {
+	UpdateAgentIdentity(ctx context.Context, agent *AgentIdentity) error
+}
+
+// OrganizationStore manages organizations and organization memberships.
+type OrganizationStore interface {
+	CreateOrganization(ctx context.Context, org *Organization) error
+	GetOrganizationByID(ctx context.Context, orgID string) (*Organization, error)
+	GetOrganizationBySlug(ctx context.Context, slug string) (*Organization, error)
+	ListOrganizations(ctx context.Context, cursor string, limit int) ([]Organization, string, error)
+	ListOrganizationsForUser(ctx context.Context, userID string) ([]Organization, error)
+	UpdateOrganization(ctx context.Context, org *Organization) error
+	DeleteOrganization(ctx context.Context, orgID string) error
+
+	UpsertOrgMember(ctx context.Context, member *OrgMember) error
+	GetOrgMember(ctx context.Context, orgID, userID string) (*OrgMember, error)
+	ListOrgMembers(ctx context.Context, orgID string) ([]OrgMember, error)
+	RemoveOrgMember(ctx context.Context, orgID, userID string) error
+}
+
+// TeamStore manages organization teams and team memberships.
+type TeamStore interface {
+	CreateTeam(ctx context.Context, team *Team) error
+	GetTeamByID(ctx context.Context, teamID string) (*Team, error)
+	GetTeamBySlug(ctx context.Context, orgID, slug string) (*Team, error)
+	ListTeamsByOrg(ctx context.Context, orgID string) ([]Team, error)
+	UpdateTeam(ctx context.Context, team *Team) error
+	DeleteTeam(ctx context.Context, teamID string) error
+
+	UpsertTeamMember(ctx context.Context, member *TeamMember) error
+	ListTeamMembers(ctx context.Context, teamID string) ([]TeamMember, error)
+	ListTeamsForUser(ctx context.Context, orgID, userID string) ([]Team, error)
+	RemoveTeamMember(ctx context.Context, teamID, userID string) error
+}
+
+// RepoAccessStore manages repository collaborators, team grants, and effective RBAC computation.
+type RepoAccessStore interface {
+	UpsertRepoCollaborator(ctx context.Context, collab *RepoCollaborator) error
+	GetRepoCollaborator(ctx context.Context, repoID, userID string) (*RepoCollaborator, error)
+	ListRepoCollaborators(ctx context.Context, repoID string) ([]RepoCollaborator, error)
+	RemoveRepoCollaborator(ctx context.Context, repoID, userID string) error
+
+	UpsertRepoTeamAccess(ctx context.Context, access *RepoTeamAccess) error
+	ListRepoTeams(ctx context.Context, repoID string) ([]RepoTeamAccess, error)
+	RemoveRepoTeamAccess(ctx context.Context, repoID, teamID string) error
+
+	GetEffectiveRepoPermission(ctx context.Context, repoID, userID string) (RepoPermission, error)
+}
+
+// RepositoryAdminStore extends RepositoryStore with deletion and RBAC-filtered listing.
+type RepositoryAdminStore interface {
+	DeleteRepository(ctx context.Context, id string) error
+	ListRepositoriesAccessibleByUser(ctx context.Context, userID string, isAdmin bool) ([]Repository, error)
+}
+
+// QuotaStore exposes PAT listing and token/repo quota accounting helpers.
+type QuotaStore interface {
+	ListUserPATs(ctx context.Context, userID string) ([]CapabilityToken, error)
+	SumAgentRunCostForToken(ctx context.Context, tokenID string) (float64, error)
+	CountActiveVerificationsForToken(ctx context.Context, tokenID string) (int, error)
+	CountActiveVerificationsForRepo(ctx context.Context, repoID string) (int, error)
+}
+
+// ChangeWorkflowStore extends ChangeStore and ReviewStore with stack lifecycle,
+// Best-of-N selection, outdated-comment tracking, and applied suggestion tracking.
+type ChangeWorkflowStore interface {
+	UpdateChangeStackStatus(ctx context.Context, stackID string, newStatus StackStatus, updatedAt string) error
+	SelectBestOfNStack(ctx context.Context, repoID, intentID, stackID string, rank *int) error
+	UpdateChangeStackRank(ctx context.Context, stackID string, rank *int, updatedAt string) error
+	GetReviewCommentByID(ctx context.Context, commentID string) (*ReviewComment, error)
+	MarkCommentsOutdatedForChange(ctx context.Context, changeID string, affectedPaths []string) (int64, error)
+	UpdateCommentSuggestionApplied(ctx context.Context, commentID, revID string) error
+}
+
+// VerificationAttestationStore extends VerificationStore with attestation lookups.
+type VerificationAttestationStore interface {
+	GetLatestPassedVerificationWithAttestation(ctx context.Context, changeID, treeSHA string) (*VerificationBundle, error)
+}
+
+// ReleaseStore manages immutable/mutable releases and content-addressed release assets.
+type ReleaseStore interface {
+	CreateRelease(ctx context.Context, rel *Release) error
+	GetReleaseByID(ctx context.Context, releaseID string) (*Release, error)
+	GetReleaseByTag(ctx context.Context, repoID, tagName string) (*Release, error)
+	ListReleasesByRepo(ctx context.Context, repoID string, cursor string, limit int) ([]Release, string, error)
+	UpdateRelease(ctx context.Context, rel *Release) error
+	DeleteRelease(ctx context.Context, releaseID string) error
+	LockReleaseImmutable(ctx context.Context, releaseID, attestationBlobSHA256 string) error
+	IsTagLockedImmutable(ctx context.Context, repoID, tagName string) (bool, error)
+
+	CreateReleaseAsset(ctx context.Context, asset *ReleaseAsset) error
+	GetReleaseAssetByID(ctx context.Context, assetID string) (*ReleaseAsset, error)
+	ListReleaseAssets(ctx context.Context, releaseID string) ([]ReleaseAsset, error)
+	DeleteReleaseAsset(ctx context.Context, assetID string) error
+	IncrementReleaseAssetDownloads(ctx context.Context, assetID string) error
+}
+
+// WebhookStore manages outbound webhooks and delivery logs.
+type WebhookStore interface {
+	CreateOutboundWebhook(ctx context.Context, wh *OutboundWebhook) error
+	GetOutboundWebhookByID(ctx context.Context, webhookID string) (*OutboundWebhook, error)
+	ListOutboundWebhooksByRepo(ctx context.Context, repoID string, activeOnly bool) ([]OutboundWebhook, error)
+	UpdateOutboundWebhook(ctx context.Context, wh *OutboundWebhook) error
+	DeleteOutboundWebhook(ctx context.Context, webhookID string) error
+
+	CreateWebhookDelivery(ctx context.Context, del *WebhookDelivery) error
+	GetWebhookDeliveryByID(ctx context.Context, deliveryID string) (*WebhookDelivery, error)
+	ListWebhookDeliveries(ctx context.Context, webhookID string, limit int) ([]WebhookDelivery, error)
+	UpdateWebhookDelivery(ctx context.Context, del *WebhookDelivery) error
+}
+
+// NotificationStore manages user inbox notifications.
+type NotificationStore interface {
+	CreateNotification(ctx context.Context, n *Notification) error
+	GetNotificationByID(ctx context.Context, notificationID string) (*Notification, error)
+	ListNotificationsByUser(ctx context.Context, userID string, unreadOnly bool, cursor string, limit int) ([]Notification, string, error)
+	MarkNotificationRead(ctx context.Context, notificationID, userID, readAt string) error
+	MarkAllNotificationsRead(ctx context.Context, userID, readAt string) (int64, error)
+	CountUnreadNotifications(ctx context.Context, userID string) (int, error)
+	DeleteNotification(ctx context.Context, notificationID, userID string) error
+}
+
+// IdempotencyStore manages cached idempotency responses.
+type IdempotencyStore interface {
+	CreateIdempotencyRecord(ctx context.Context, rec *IdempotencyRecord) error
+	GetIdempotencyRecord(ctx context.Context, cacheKey string) (*IdempotencyRecord, error)
+	UpsertIdempotencyRecord(ctx context.Context, rec *IdempotencyRecord) error
+	DeleteExpiredIdempotencyRecords(ctx context.Context, nowUTC string) (int64, error)
+}
+
+// RepoMemoryStore manages structured per-repository persistent memory entries.
+type RepoMemoryStore interface {
+	UpsertRepoMemoryEntry(ctx context.Context, entry *RepoMemoryEntry) error
+	GetRepoMemoryEntry(ctx context.Context, repoID, key string) (*RepoMemoryEntry, error)
+	ListRepoMemoryEntries(ctx context.Context, repoID string, category string) ([]RepoMemoryEntry, error)
+	DeleteRepoMemoryEntry(ctx context.Context, repoID, key string) error
+}
+
+// GlobalAuditStore extends AuditStore with cross-repository filtered queries.
+type GlobalAuditStore interface {
+	ListGlobalAuditEvents(ctx context.Context, filter AuditEventFilter) ([]AuditEvent, string, error)
+}
+
+// ExtendedStore aggregates the backwards-compatible Store with all Phase 2/3 feature stores.
+type ExtendedStore interface {
+	Store
+	UserAdminStore
+	SessionStore
+	AgentAdminStore
+	OrganizationStore
+	TeamStore
+	RepoAccessStore
+	RepositoryAdminStore
+	QuotaStore
+	ChangeWorkflowStore
+	VerificationAttestationStore
+	ReleaseStore
+	WebhookStore
+	NotificationStore
+	IdempotencyStore
+	RepoMemoryStore
+	GlobalAuditStore
+}

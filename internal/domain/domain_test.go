@@ -272,6 +272,22 @@ func TestAllEnumsValid(t *testing.T) {
 		[]AuditOutcome{AuditOutcomeAllowed, AuditOutcomeDenied, AuditOutcomeSucceeded, AuditOutcomeFailed},
 		[]AuditOutcome{"", "skipped"},
 	)
+	assertValidSet(t, "OrgRole",
+		[]OrgRole{OrgRoleOwner, OrgRoleMaintainer, OrgRoleMember},
+		[]OrgRole{"", "admin", "guest"},
+	)
+	assertValidSet(t, "TeamRole",
+		[]TeamRole{TeamRoleMaintainer, TeamRoleMember},
+		[]TeamRole{"", "owner", "admin"},
+	)
+	assertValidSet(t, "RepoPermission",
+		[]RepoPermission{RepoPermissionRead, RepoPermissionTriage, RepoPermissionWrite, RepoPermissionMaintain, RepoPermissionAdmin},
+		[]RepoPermission{RepoPermissionNone, "owner", "push"},
+	)
+	assertValidSet(t, "DiagnosticSeverity",
+		[]DiagnosticSeverity{DiagnosticSeverityError, DiagnosticSeverityWarning, DiagnosticSeverityNotice, DiagnosticSeverityInfo},
+		[]DiagnosticSeverity{"", "fatal"},
+	)
 }
 
 func assertValidSet[T interface{ Valid() bool }](t *testing.T, name string, valid []T, invalid []T) {
@@ -455,5 +471,54 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	gateCheck.NoOpenBlockingComments = false
 	if gateCheck.Passed() {
 		t.Error("expected gateCheck.Passed() == false when blocking comment open")
+	}
+
+	// RepoPolicy extended fields & EffectiveSecretScanPush.
+	if !policy.EffectiveSecretScanPush(true) || policy.EffectiveSecretScanPush(false) {
+		t.Error("EffectiveSecretScanPush with nil pointer must inherit globalDefault")
+	}
+	parsedExt, err := ParseRepoPolicy(`{"read_deny_path_globs":["secrets/**"],"secret_scan_push_enabled":false,"require_attestation_on_merge":true,"require_codeowners":true}`)
+	if err != nil {
+		t.Fatalf("ParseRepoPolicy(extended) error: %v", err)
+	}
+	if !slices.Equal(parsedExt.ReadDenyPathGlobs, []string{"secrets/**"}) ||
+		parsedExt.EffectiveSecretScanPush(true) ||
+		!parsedExt.RequireAttestationOnMerge ||
+		!parsedExt.RequireCodeOwners {
+		t.Errorf("unexpected extended repo policy: %+v", parsedExt)
+	}
+
+	// RepoPermission ordering & OrgRole mapping.
+	ordered := []RepoPermission{
+		RepoPermissionNone,
+		RepoPermissionRead,
+		RepoPermissionTriage,
+		RepoPermissionWrite,
+		RepoPermissionMaintain,
+		RepoPermissionAdmin,
+	}
+	for i := 0; i < len(ordered); i++ {
+		for j := 0; j < len(ordered); j++ {
+			want := i >= j
+			if got := ordered[i].AtLeast(ordered[j]); got != want {
+				t.Errorf("%q.AtLeast(%q) = %v, want %v", ordered[i], ordered[j], got, want)
+			}
+		}
+	}
+	if MaxRepoPermission(RepoPermissionRead, RepoPermissionMaintain) != RepoPermissionMaintain {
+		t.Error("MaxRepoPermission(read, maintain) != maintain")
+	}
+	if OrgRoleToRepoPermission(OrgRoleOwner) != RepoPermissionAdmin ||
+		OrgRoleToRepoPermission(OrgRoleMaintainer) != RepoPermissionMaintain ||
+		OrgRoleToRepoPermission(OrgRoleMember) != RepoPermissionRead {
+		t.Error("unexpected OrgRoleToRepoPermission mapping")
+	}
+
+	// Close/Reopen ChangeStack helpers.
+	if !CanCloseStack(StackOpen) || CanCloseStack(StackMerged) || CanCloseStack(StackClosed) {
+		t.Error("unexpected CanCloseStack behavior")
+	}
+	if !CanReopenStack(StackClosed) || CanReopenStack(StackOpen) || CanReopenStack(StackMerged) {
+		t.Error("unexpected CanReopenStack behavior")
 	}
 }

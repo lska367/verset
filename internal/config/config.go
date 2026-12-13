@@ -28,6 +28,11 @@ const (
 	DefaultVerifyEgressPolicy    = "deny_all"
 	DefaultMirrorDefaultInterval = 15 * time.Minute
 	DefaultLogLevel              = "info"
+	DefaultSessionTTLSec         = 86400
+	DefaultBlobGCIntervalSec     = 3600
+	DefaultBlobGCGraceSec        = 3600
+	DefaultSecretScanEnabled     = true
+	DefaultMirrorPushEnabled     = false
 
 	dirPerm os.FileMode = 0o750
 )
@@ -46,6 +51,17 @@ type Config struct {
 	VerifyEgressPolicy    string
 	MirrorDefaultInterval time.Duration
 	LogLevel              string
+
+	VerifyWebhookURL      string
+	VerifyWebhookSecret   string
+	VerifyEgressAllowlist []string
+	SessionSecret         string
+	SessionTTLSec         int
+	AttestationKeyPath    string
+	BlobGCIntervalSec     int
+	BlobGCGraceSec        int
+	SecretScanEnabled     bool
+	MirrorPushEnabled     bool
 }
 
 // DefaultConfig returns a Config populated with Verset canonical defaults.
@@ -63,6 +79,17 @@ func DefaultConfig() *Config {
 		VerifyEgressPolicy:    DefaultVerifyEgressPolicy,
 		MirrorDefaultInterval: DefaultMirrorDefaultInterval,
 		LogLevel:              DefaultLogLevel,
+
+		VerifyWebhookURL:      "",
+		VerifyWebhookSecret:   "",
+		VerifyEgressAllowlist: nil,
+		SessionSecret:         "",
+		SessionTTLSec:         DefaultSessionTTLSec,
+		AttestationKeyPath:    filepath.Join(DefaultDataDir, "keys", "attestation_ed25519.pem"),
+		BlobGCIntervalSec:     DefaultBlobGCIntervalSec,
+		BlobGCGraceSec:        DefaultBlobGCGraceSec,
+		SecretScanEnabled:     DefaultSecretScanEnabled,
+		MirrorPushEnabled:     DefaultMirrorPushEnabled,
 	}
 }
 
@@ -87,6 +114,27 @@ func LoadFromEnv() (*Config, error) {
 	loadString("VERSET_VERIFY_EGRESS_POLICY", &cfg.VerifyEgressPolicy)
 	loadString("VERSET_LOG_LEVEL", &cfg.LogLevel)
 
+	// Recompute default attestation key path from resolved DataDir before applying explicit override.
+	cfg.AttestationKeyPath = filepath.Join(cfg.DataDir, "keys", "attestation_ed25519.pem")
+
+	loadString("VERSET_VERIFY_WEBHOOK_URL", &cfg.VerifyWebhookURL)
+	loadString("VERSET_VERIFY_WEBHOOK_SECRET", &cfg.VerifyWebhookSecret)
+	loadString("VERSET_SESSION_SECRET", &cfg.SessionSecret)
+	loadString("VERSET_ATTESTATION_KEY_PATH", &cfg.AttestationKeyPath)
+
+	if val, ok := os.LookupEnv("VERSET_VERIFY_EGRESS_ALLOWLIST"); ok && strings.TrimSpace(val) != "" {
+		parts := strings.Split(val, ",")
+		var allowlist []string
+		for _, p := range parts {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				allowlist = append(allowlist, trimmed)
+			}
+		}
+		if len(allowlist) > 0 {
+			cfg.VerifyEgressAllowlist = allowlist
+		}
+	}
+
 	if val, ok := os.LookupEnv("VERSET_SQLITE_BUSY_TIMEOUT_MS"); ok && val != "" {
 		n, err := strconv.Atoi(strings.TrimSpace(val))
 		if err != nil {
@@ -109,6 +157,46 @@ func LoadFromEnv() (*Config, error) {
 			return nil, fmt.Errorf("config: invalid VERSET_MIRROR_DEFAULT_INTERVAL %q: %w", val, err)
 		}
 		cfg.MirrorDefaultInterval = d
+	}
+
+	if val, ok := os.LookupEnv("VERSET_SESSION_TTL_SEC"); ok && val != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return nil, fmt.Errorf("config: invalid VERSET_SESSION_TTL_SEC %q: %w", val, err)
+		}
+		cfg.SessionTTLSec = n
+	}
+
+	if val, ok := os.LookupEnv("VERSET_BLOB_GC_INTERVAL_SEC"); ok && val != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return nil, fmt.Errorf("config: invalid VERSET_BLOB_GC_INTERVAL_SEC %q: %w", val, err)
+		}
+		cfg.BlobGCIntervalSec = n
+	}
+
+	if val, ok := os.LookupEnv("VERSET_BLOB_GC_GRACE_SEC"); ok && val != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return nil, fmt.Errorf("config: invalid VERSET_BLOB_GC_GRACE_SEC %q: %w", val, err)
+		}
+		cfg.BlobGCGraceSec = n
+	}
+
+	if val, ok := os.LookupEnv("VERSET_SECRET_SCAN_ENABLED"); ok && val != "" {
+		b, err := strconv.ParseBool(strings.TrimSpace(val))
+		if err != nil {
+			return nil, fmt.Errorf("config: invalid VERSET_SECRET_SCAN_ENABLED %q: %w", val, err)
+		}
+		cfg.SecretScanEnabled = b
+	}
+
+	if val, ok := os.LookupEnv("VERSET_MIRROR_PUSH_ENABLED"); ok && val != "" {
+		b, err := strconv.ParseBool(strings.TrimSpace(val))
+		if err != nil {
+			return nil, fmt.Errorf("config: invalid VERSET_MIRROR_PUSH_ENABLED %q: %w", val, err)
+		}
+		cfg.MirrorPushEnabled = b
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -167,6 +255,20 @@ func (c *Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("VERSET_LOG_LEVEL must be one of debug, info, warn, error; got %q", c.LogLevel))
 	}
+	if strings.TrimSpace(c.VerifyWebhookURL) != "" {
+		if err := validateHTTPURL("VERSET_VERIFY_WEBHOOK_URL", c.VerifyWebhookURL); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.SessionTTLSec <= 0 {
+		errs = append(errs, fmt.Errorf("VERSET_SESSION_TTL_SEC must be > 0, got %d", c.SessionTTLSec))
+	}
+	if c.BlobGCIntervalSec < 0 {
+		errs = append(errs, fmt.Errorf("VERSET_BLOB_GC_INTERVAL_SEC must be >= 0, got %d", c.BlobGCIntervalSec))
+	}
+	if c.BlobGCGraceSec < 0 {
+		errs = append(errs, fmt.Errorf("VERSET_BLOB_GC_GRACE_SEC must be >= 0, got %d", c.BlobGCGraceSec))
+	}
 
 	return errors.Join(errs...)
 }
@@ -190,12 +292,16 @@ func validateBaseURL(raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return errors.New("VERSET_BASE_URL must not be empty")
 	}
+	return validateHTTPURL("VERSET_BASE_URL", raw)
+}
+
+func validateHTTPURL(name, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("VERSET_BASE_URL %q is invalid: %w", raw, err)
+		return fmt.Errorf("%s %q is invalid: %w", name, raw, err)
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("VERSET_BASE_URL %q must have http or https scheme and non-empty host", raw)
+		return fmt.Errorf("%s %q must have http or https scheme and non-empty host", name, raw)
 	}
 	return nil
 }
@@ -230,6 +336,23 @@ func (c *Config) BackupsDir() string {
 	return filepath.Join(c.DataDir, "backups")
 }
 
+// KeysDir returns the cryptographic key material directory ($VERSET_DATA_DIR/keys).
+func (c *Config) KeysDir() string {
+	return filepath.Join(c.DataDir, "keys")
+}
+
+// EffectiveAttestationKeyPath returns the resolved attestation signing key path,
+// falling back to <DataDir>/keys/attestation_ed25519.pem if AttestationKeyPath is
+// unset or still points at the un-overridden DefaultDataDir default after DataDir changed.
+func (c *Config) EffectiveAttestationKeyPath() string {
+	defaultGlobal := filepath.Join(DefaultDataDir, "keys", "attestation_ed25519.pem")
+	if strings.TrimSpace(c.AttestationKeyPath) == "" ||
+		(c.DataDir != DefaultDataDir && c.AttestationKeyPath == defaultGlobal) {
+		return filepath.Join(c.DataDir, "keys", "attestation_ed25519.pem")
+	}
+	return c.AttestationKeyPath
+}
+
 // EnsureDataDirs creates the canonical $VERSET_DATA_DIR directory layout with 0750 permissions.
 func (c *Config) EnsureDataDirs() error {
 	if c == nil || strings.TrimSpace(c.DataDir) == "" {
@@ -243,6 +366,7 @@ func (c *Config) EnsureDataDirs() error {
 		c.BlobsSHA256Dir(),
 		c.TmpDir(),
 		c.BackupsDir(),
+		c.KeysDir(),
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, dirPerm); err != nil {

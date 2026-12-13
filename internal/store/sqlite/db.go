@@ -43,7 +43,10 @@ type Store struct {
 	busyTimeoutMS int
 }
 
-var _ domain.Store = (*Store)(nil)
+var (
+	_ domain.Store         = (*Store)(nil)
+	_ domain.ExtendedStore = (*Store)(nil)
+)
 
 // Open initializes directories via cfg.EnsureDataDirs, opens the SQLite WAL pools,
 // and prepares the store for migrations and domain queries.

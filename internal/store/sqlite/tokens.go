@@ -318,3 +318,32 @@ func (s *Store) UpdateTokenPlanUnlock(ctx context.Context, id string, scopes []d
 	}
 	return requireAffected(res)
 }
+
+// ListUserPATs lists all human CLI personal access tokens (vsp_*) owned by userID newest-first.
+func (s *Store) ListUserPATs(ctx context.Context, userID string) ([]domain.CapabilityToken, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, fmt.Errorf("%w: user_id is required", domain.ErrInvalidInput)
+	}
+	rows, err := s.r().QueryContext(ctx, `
+		SELECT `+tokenColumns+`
+		FROM capability_tokens
+		WHERE operator_id = ? AND token_kind = 'human_cli_pat'
+		ORDER BY id DESC`, userID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+
+	var out []domain.CapabilityToken
+	for rows.Next() {
+		item, err := scanToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr(err)
+	}
+	return out, nil
+}

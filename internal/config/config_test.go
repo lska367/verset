@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -22,6 +23,16 @@ func clearVersetEnv(t *testing.T) {
 		"VERSET_VERIFY_EGRESS_POLICY",
 		"VERSET_MIRROR_DEFAULT_INTERVAL",
 		"VERSET_LOG_LEVEL",
+		"VERSET_VERIFY_WEBHOOK_URL",
+		"VERSET_VERIFY_WEBHOOK_SECRET",
+		"VERSET_VERIFY_EGRESS_ALLOWLIST",
+		"VERSET_SESSION_SECRET",
+		"VERSET_SESSION_TTL_SEC",
+		"VERSET_ATTESTATION_KEY_PATH",
+		"VERSET_BLOB_GC_INTERVAL_SEC",
+		"VERSET_BLOB_GC_GRACE_SEC",
+		"VERSET_SECRET_SCAN_ENABLED",
+		"VERSET_MIRROR_PUSH_ENABLED",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -72,6 +83,36 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	if cfg.LogLevel != "info" {
 		t.Errorf("LogLevel = %q, want info", cfg.LogLevel)
 	}
+	if cfg.VerifyWebhookURL != "" {
+		t.Errorf("VerifyWebhookURL = %q, want empty", cfg.VerifyWebhookURL)
+	}
+	if cfg.VerifyWebhookSecret != "" {
+		t.Errorf("VerifyWebhookSecret = %q, want empty", cfg.VerifyWebhookSecret)
+	}
+	if cfg.VerifyEgressAllowlist != nil {
+		t.Errorf("VerifyEgressAllowlist = %v, want nil", cfg.VerifyEgressAllowlist)
+	}
+	if cfg.SessionSecret != "" {
+		t.Errorf("SessionSecret = %q, want empty", cfg.SessionSecret)
+	}
+	if cfg.SessionTTLSec != DefaultSessionTTLSec {
+		t.Errorf("SessionTTLSec = %d, want %d", cfg.SessionTTLSec, DefaultSessionTTLSec)
+	}
+	if want := filepath.Join(DefaultDataDir, "keys", "attestation_ed25519.pem"); cfg.AttestationKeyPath != want {
+		t.Errorf("AttestationKeyPath = %q, want %q", cfg.AttestationKeyPath, want)
+	}
+	if cfg.BlobGCIntervalSec != DefaultBlobGCIntervalSec {
+		t.Errorf("BlobGCIntervalSec = %d, want %d", cfg.BlobGCIntervalSec, DefaultBlobGCIntervalSec)
+	}
+	if cfg.BlobGCGraceSec != DefaultBlobGCGraceSec {
+		t.Errorf("BlobGCGraceSec = %d, want %d", cfg.BlobGCGraceSec, DefaultBlobGCGraceSec)
+	}
+	if !cfg.SecretScanEnabled {
+		t.Errorf("SecretScanEnabled = false, want true")
+	}
+	if cfg.MirrorPushEnabled {
+		t.Errorf("MirrorPushEnabled = true, want false")
+	}
 
 	if got, want := cfg.DBPath(), filepath.Join(DefaultDataDir, "db", "verset.db"); got != want {
 		t.Errorf("DBPath() = %q, want %q", got, want)
@@ -87,6 +128,9 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	}
 	if got, want := cfg.BackupsDir(), filepath.Join(DefaultDataDir, "backups"); got != want {
 		t.Errorf("BackupsDir() = %q, want %q", got, want)
+	}
+	if got, want := cfg.KeysDir(), filepath.Join(DefaultDataDir, "keys"); got != want {
+		t.Errorf("KeysDir() = %q, want %q", got, want)
 	}
 }
 
@@ -105,6 +149,16 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	t.Setenv("VERSET_VERIFY_EGRESS_POLICY", "allowlist")
 	t.Setenv("VERSET_MIRROR_DEFAULT_INTERVAL", "0")
 	t.Setenv("VERSET_LOG_LEVEL", "debug")
+	t.Setenv("VERSET_VERIFY_WEBHOOK_URL", "https://ci.internal:8443/hook")
+	t.Setenv("VERSET_VERIFY_WEBHOOK_SECRET", "whsec_123")
+	t.Setenv("VERSET_VERIFY_EGRESS_ALLOWLIST", " proxy.golang.org , , registry.npmjs.org ")
+	t.Setenv("VERSET_SESSION_SECRET", "sess_secret_xyz")
+	t.Setenv("VERSET_SESSION_TTL_SEC", "43200")
+	t.Setenv("VERSET_ATTESTATION_KEY_PATH", "/etc/verset/custom_attest.pem")
+	t.Setenv("VERSET_BLOB_GC_INTERVAL_SEC", "0")
+	t.Setenv("VERSET_BLOB_GC_GRACE_SEC", "120")
+	t.Setenv("VERSET_SECRET_SCAN_ENABLED", "false")
+	t.Setenv("VERSET_MIRROR_PUSH_ENABLED", "true")
 
 	cfg, err := LoadFromEnv()
 	if err != nil {
@@ -147,8 +201,48 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	if cfg.LogLevel != "debug" {
 		t.Errorf("LogLevel = %q", cfg.LogLevel)
 	}
+	if cfg.VerifyWebhookURL != "https://ci.internal:8443/hook" {
+		t.Errorf("VerifyWebhookURL = %q", cfg.VerifyWebhookURL)
+	}
+	if cfg.VerifyWebhookSecret != "whsec_123" {
+		t.Errorf("VerifyWebhookSecret = %q", cfg.VerifyWebhookSecret)
+	}
+	if !slices.Equal(cfg.VerifyEgressAllowlist, []string{"proxy.golang.org", "registry.npmjs.org"}) {
+		t.Errorf("VerifyEgressAllowlist = %v", cfg.VerifyEgressAllowlist)
+	}
+	if cfg.SessionSecret != "sess_secret_xyz" {
+		t.Errorf("SessionSecret = %q", cfg.SessionSecret)
+	}
+	if cfg.SessionTTLSec != 43200 {
+		t.Errorf("SessionTTLSec = %d", cfg.SessionTTLSec)
+	}
+	if cfg.AttestationKeyPath != "/etc/verset/custom_attest.pem" {
+		t.Errorf("AttestationKeyPath = %q", cfg.AttestationKeyPath)
+	}
+	if cfg.BlobGCIntervalSec != 0 {
+		t.Errorf("BlobGCIntervalSec = %d", cfg.BlobGCIntervalSec)
+	}
+	if cfg.BlobGCGraceSec != 120 {
+		t.Errorf("BlobGCGraceSec = %d", cfg.BlobGCGraceSec)
+	}
+	if cfg.SecretScanEnabled {
+		t.Errorf("SecretScanEnabled = true, want false")
+	}
+	if !cfg.MirrorPushEnabled {
+		t.Errorf("MirrorPushEnabled = false, want true")
+	}
 	if got, want := cfg.DBPath(), "/srv/verset/db/verset.db"; got != want {
 		t.Errorf("DBPath() = %q, want %q", got, want)
+	}
+
+	// Verify AttestationKeyPath inherits custom DataDir when VERSET_ATTESTATION_KEY_PATH is unset.
+	t.Setenv("VERSET_ATTESTATION_KEY_PATH", "")
+	cfgDerived, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv(derived attestation key) error: %v", err)
+	}
+	if want := filepath.Join("/srv/verset", "keys", "attestation_ed25519.pem"); cfgDerived.AttestationKeyPath != want {
+		t.Errorf("derived AttestationKeyPath = %q, want %q", cfgDerived.AttestationKeyPath, want)
 	}
 }
 
@@ -210,6 +304,17 @@ func TestLoadFromEnvBoundaryAndInvalidValues(t *testing.T) {
 		{name: "bad_mirror_interval", key: "VERSET_MIRROR_DEFAULT_INTERVAL", val: "15minutes"},
 		{name: "negative_mirror_interval", key: "VERSET_MIRROR_DEFAULT_INTERVAL", val: "-1m"},
 		{name: "unknown_log_level", key: "VERSET_LOG_LEVEL", val: "trace"},
+		{name: "bad_verify_webhook_url_scheme", key: "VERSET_VERIFY_WEBHOOK_URL", val: "ftp://ci.local/hook"},
+		{name: "bad_verify_webhook_url_host", key: "VERSET_VERIFY_WEBHOOK_URL", val: "https://"},
+		{name: "session_ttl_non_int", key: "VERSET_SESSION_TTL_SEC", val: "1d"},
+		{name: "session_ttl_zero", key: "VERSET_SESSION_TTL_SEC", val: "0"},
+		{name: "session_ttl_negative", key: "VERSET_SESSION_TTL_SEC", val: "-60"},
+		{name: "blob_gc_interval_non_int", key: "VERSET_BLOB_GC_INTERVAL_SEC", val: "hourly"},
+		{name: "blob_gc_interval_negative", key: "VERSET_BLOB_GC_INTERVAL_SEC", val: "-1"},
+		{name: "blob_gc_grace_non_int", key: "VERSET_BLOB_GC_GRACE_SEC", val: "1h"},
+		{name: "blob_gc_grace_negative", key: "VERSET_BLOB_GC_GRACE_SEC", val: "-5"},
+		{name: "secret_scan_bad_bool", key: "VERSET_SECRET_SCAN_ENABLED", val: "maybe"},
+		{name: "mirror_push_bad_bool", key: "VERSET_MIRROR_PUSH_ENABLED", val: "yesplease"},
 	}
 
 	for _, tc := range invalidCases {
@@ -251,6 +356,7 @@ func TestEnsureDataDirs(t *testing.T) {
 		filepath.Join(root, "blobs", "sha256"),
 		filepath.Join(root, "tmp"),
 		filepath.Join(root, "backups"),
+		filepath.Join(root, "keys"),
 	}
 
 	for _, dir := range expectedDirs {

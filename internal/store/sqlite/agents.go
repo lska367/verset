@@ -130,3 +130,50 @@ func (s *Store) ListAgentIdentities(ctx context.Context, ownerUserID *string, ac
 	}
 	return out, nil
 }
+
+// UpdateAgentIdentity updates mutable fields of a registered AI agent identity
+// (display_name, agent_kind, runtime_family, default_model, agent_card_json,
+// public_key_pem, is_active, owner_user_id, updated_at).
+func (s *Store) UpdateAgentIdentity(ctx context.Context, agent *domain.AgentIdentity) error {
+	if agent == nil || strings.TrimSpace(agent.ID) == "" {
+		return fmt.Errorf("%w: agent id is required", domain.ErrInvalidInput)
+	}
+	if !agent.AgentKind.Valid() {
+		return fmt.Errorf("%w: invalid agent_kind %q", domain.ErrInvalidInput, agent.AgentKind)
+	}
+	runtimeFamily := agent.RuntimeFamily
+	if strings.TrimSpace(runtimeFamily) == "" {
+		runtimeFamily = "unknown"
+	}
+	updatedAt := agent.UpdatedAt
+	if strings.TrimSpace(updatedAt) == "" {
+		updatedAt = domain.NowUTC()
+	}
+	res, err := s.w().ExecContext(ctx, `
+		UPDATE agent_identities SET
+			owner_user_id = ?,
+			display_name = ?,
+			agent_kind = ?,
+			runtime_family = ?,
+			default_model = ?,
+			agent_card_json = ?,
+			public_key_pem = ?,
+			is_active = ?,
+			updated_at = ?
+		WHERE id = ?`,
+		nullStr(agent.OwnerUserID),
+		agent.DisplayName,
+		string(agent.AgentKind),
+		runtimeFamily,
+		nullStr(agent.DefaultModel),
+		defaultJSONObject(agent.AgentCardJSON),
+		nullStr(agent.PublicKeyPEM),
+		boolToInt(agent.IsActive),
+		updatedAt,
+		agent.ID,
+	)
+	if err != nil {
+		return mapErr(err)
+	}
+	return requireAffected(res)
+}

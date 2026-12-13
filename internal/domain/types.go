@@ -17,15 +17,28 @@ type SSHPublicKey struct {
 
 // RepoPolicy represents the typed configuration parsed from repositories.policy_json.
 type RepoPolicy struct {
-	AllowOperatorApproveAgent    bool     `json:"allow_operator_approve_agent"`
-	AllowHumanSelfApprove        bool     `json:"allow_human_self_approve"`
-	RequirePlanGate              bool     `json:"require_plan_gate"`
-	RequireVerification          bool     `json:"require_verification"`
-	RequireHITLUntaintBeforeWrite bool    `json:"require_hitl_untaint_before_write"`
-	AllowCleanAgentsMDEdit       bool     `json:"allow_clean_agents_md_edit"`
-	SensitivePathGlobs           []string `json:"sensitive_path_globs,omitempty"`
-	ProtectedBranches            []string `json:"protected_branches,omitempty"`
-	DebounceWindowSec            int      `json:"debounce_window_sec"`
+	AllowOperatorApproveAgent     bool     `json:"allow_operator_approve_agent"`
+	AllowHumanSelfApprove         bool     `json:"allow_human_self_approve"`
+	RequirePlanGate               bool     `json:"require_plan_gate"`
+	RequireVerification           bool     `json:"require_verification"`
+	RequireHITLUntaintBeforeWrite bool     `json:"require_hitl_untaint_before_write"`
+	AllowCleanAgentsMDEdit        bool     `json:"allow_clean_agents_md_edit"`
+	SensitivePathGlobs            []string `json:"sensitive_path_globs,omitempty"`
+	ProtectedBranches             []string `json:"protected_branches,omitempty"`
+	DebounceWindowSec             int      `json:"debounce_window_sec"`
+	ReadDenyPathGlobs             []string `json:"read_deny_path_globs,omitempty"`
+	SecretScanPushEnabled         *bool    `json:"secret_scan_push_enabled,omitempty"`
+	RequireAttestationOnMerge     bool     `json:"require_attestation_on_merge,omitempty"`
+	RequireCodeOwners             bool     `json:"require_codeowners,omitempty"`
+}
+
+// EffectiveSecretScanPush resolves whether push secret scanning is active for this
+// repository, falling back to globalDefault when SecretScanPushEnabled is nil.
+func (p RepoPolicy) EffectiveSecretScanPush(globalDefault bool) bool {
+	if p.SecretScanPushEnabled != nil {
+		return *p.SecretScanPushEnabled
+	}
+	return globalDefault
 }
 
 // DefaultRepoPolicy returns the canonical default repository policy for Phase 1 (v0.1).
@@ -75,6 +88,41 @@ type VerificationArtifact struct {
 	SizeBytes  int64  `json:"size_bytes"`
 	MimeType   string `json:"mime_type"`
 	URI        string `json:"uri"`
+}
+
+// DiagnosticAnnotation represents a structured compiler, linter, test, or SAST finding
+// anchored to a source file and line range in a VerificationBundle.
+type DiagnosticAnnotation struct {
+	Path      string             `json:"path"`
+	StartLine int                `json:"start_line"`
+	EndLine   int                `json:"end_line,omitempty"`
+	Column    int                `json:"column,omitempty"`
+	Severity  DiagnosticSeverity `json:"severity"`
+	Code      string             `json:"code,omitempty"`
+	Source    string             `json:"source,omitempty"`
+	Message   string             `json:"message"`
+}
+
+// FileCoverage captures per-file line coverage metrics inside a CoverageReport.
+type FileCoverage struct {
+	Path              string  `json:"path"`
+	LinesTotal        int     `json:"lines_total"`
+	LinesCovered      int     `json:"lines_covered"`
+	LineRatePct       float64 `json:"line_rate_pct"`
+	UncoveredLines    []int   `json:"uncovered_lines,omitempty"`
+	ChangedLinesTotal int     `json:"changed_lines_total,omitempty"`
+	ChangedCovered    int     `json:"changed_covered,omitempty"`
+}
+
+// CoverageReport captures aggregate and per-file coverage results for a VerificationBundle.
+type CoverageReport struct {
+	Format          string         `json:"format,omitempty"`
+	TotalLines      int            `json:"total_lines"`
+	CoveredLines    int            `json:"covered_lines"`
+	LineRatePct     float64        `json:"line_rate_pct"`
+	BaseLineRatePct *float64       `json:"base_line_rate_pct,omitempty"`
+	DeltaPct        *float64       `json:"delta_pct,omitempty"`
+	Files           []FileCoverage `json:"files,omitempty"`
 }
 
 // 1. User maps to the `users` table.
@@ -128,11 +176,17 @@ type Repository struct {
 	MirrorLastSyncedAt *string          `json:"mirror_last_synced_at,omitempty"`
 	MirrorLastStatus   MirrorSyncStatus `json:"mirror_last_status"`
 	MirrorLastError    *string          `json:"mirror_last_error,omitempty"`
-	HeadCommitSHA      *string          `json:"head_commit_sha,omitempty"`
-	JJLastOpID         *string          `json:"jj_last_op_id,omitempty"`
-	IsArchived         bool             `json:"is_archived"`
-	CreatedAt          string           `json:"created_at"`
-	UpdatedAt          string           `json:"updated_at"`
+	HeadCommitSHA             *string          `json:"head_commit_sha,omitempty"`
+	JJLastOpID                *string          `json:"jj_last_op_id,omitempty"`
+	IsArchived                bool             `json:"is_archived"`
+	OrgID                     *string          `json:"org_id,omitempty"`
+	MirrorProvider            string           `json:"mirror_provider,omitempty"`
+	MirrorUpstreamTrunkBranch string           `json:"mirror_upstream_trunk_branch,omitempty"`
+	MirrorWebhookSecretRef    string           `json:"mirror_webhook_secret_ref,omitempty"`
+	MirrorBidirectional       bool             `json:"mirror_bidirectional,omitempty"`
+	MirrorRemoteAPIBase       string           `json:"mirror_remote_api_base,omitempty"`
+	CreatedAt                 string           `json:"created_at"`
+	UpdatedAt                 string           `json:"updated_at"`
 }
 
 // Slug returns the canonical "{owner_slug}/{name}" identifier.
@@ -391,10 +445,12 @@ type ReviewComment struct {
 	BodyMarkdown     string          `json:"body_markdown"`
 	Severity         CommentSeverity `json:"severity"`
 	Status           CommentStatus   `json:"status"`
-	ResolvedByUserID *string         `json:"resolved_by_user_id,omitempty"`
-	ResolvedAt       *string         `json:"resolved_at,omitempty"`
-	CreatedAt        string          `json:"created_at"`
-	UpdatedAt        string          `json:"updated_at"`
+	ResolvedByUserID       *string         `json:"resolved_by_user_id,omitempty"`
+	ResolvedAt             *string         `json:"resolved_at,omitempty"`
+	SuggestedPatch         string          `json:"suggested_patch,omitempty"`
+	SuggestionAppliedRevID string          `json:"suggestion_applied_rev_id,omitempty"`
+	CreatedAt              string          `json:"created_at"`
+	UpdatedAt              string          `json:"updated_at"`
 }
 
 // 12. VerificationBundle maps to the `verification_bundles` table.
@@ -412,6 +468,7 @@ type VerificationBundle struct {
 	Status                VerificationStatus     `json:"status"`
 	TriggeredByUserID     *string                `json:"triggered_by_user_id,omitempty"`
 	TriggeredByAgentID    *string                `json:"triggered_by_agent_id,omitempty"`
+	TriggeredByTokenID    *string                `json:"triggered_by_token_id,omitempty"`
 	EnvironmentDigest     string                 `json:"environment_digest"`
 	NetworkPolicy         NetworkPolicy          `json:"network_policy"`
 	Command               []string               `json:"command"`
@@ -433,6 +490,8 @@ type VerificationBundle struct {
 	AttestationFormat     AttestationFormat      `json:"attestation_format"`
 	AttestationBlobSHA256 *string                `json:"attestation_blob_sha256,omitempty"`
 	ExternalRunURL        *string                `json:"external_run_url,omitempty"`
+	Diagnostics           []DiagnosticAnnotation `json:"diagnostics,omitempty"`
+	CoverageReport        *CoverageReport        `json:"coverage_report,omitempty"`
 	StartedAt             *string                `json:"started_at,omitempty"`
 	FinishedAt            *string                `json:"finished_at,omitempty"`
 	CreatedAt             string                 `json:"created_at"`
@@ -562,4 +621,191 @@ type MergeGateResult struct {
 	StackID string                 `json:"stack_id"`
 	Passed  bool                   `json:"passed"`
 	Changes []MergeGateChangeCheck `json:"changes"`
+}
+
+// 15. UserSession maps to the `user_sessions` table.
+type UserSession struct {
+	SessionID string  `json:"session_id"`
+	UserID    string  `json:"user_id"`
+	TokenHash string  `json:"-"`
+	CSRFToken string  `json:"csrf_token"`
+	UserAgent string  `json:"user_agent"`
+	IPAddr    string  `json:"ip_addr"`
+	ExpiresAt string  `json:"expires_at"`
+	RevokedAt *string `json:"revoked_at,omitempty"`
+	CreatedAt string  `json:"created_at"`
+}
+
+// 16. Organization maps to the `organizations` table.
+type Organization struct {
+	OrgID           string `json:"org_id"`
+	Slug            string `json:"slug"`
+	DisplayName     string `json:"display_name"`
+	Description     string `json:"description"`
+	PolicyJSON      string `json:"policy_json"`
+	CreatedByUserID string `json:"created_by_user_id"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+// 17. OrgMember maps to the `organization_members` table.
+type OrgMember struct {
+	OrgID     string  `json:"org_id"`
+	UserID    string  `json:"user_id"`
+	Role      OrgRole `json:"role"`
+	CreatedAt string  `json:"created_at"`
+}
+
+// 18. Team maps to the `teams` table.
+type Team struct {
+	TeamID       string  `json:"team_id"`
+	OrgID        string  `json:"org_id"`
+	Slug         string  `json:"slug"`
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
+	ParentTeamID *string `json:"parent_team_id,omitempty"`
+	CreatedAt    string  `json:"created_at"`
+	UpdatedAt    string  `json:"updated_at"`
+}
+
+// 19. TeamMember maps to the `team_members` table.
+type TeamMember struct {
+	TeamID    string   `json:"team_id"`
+	UserID    string   `json:"user_id"`
+	Role      TeamRole `json:"role"`
+	CreatedAt string   `json:"created_at"`
+}
+
+// 20. RepoCollaborator maps to the `repository_collaborators` table.
+type RepoCollaborator struct {
+	RepoID     string         `json:"repo_id"`
+	UserID     string         `json:"user_id"`
+	Permission RepoPermission `json:"permission"`
+	CreatedAt  string         `json:"created_at"`
+	UpdatedAt  string         `json:"updated_at"`
+}
+
+// 21. RepoTeamAccess maps to the `repository_teams` table.
+type RepoTeamAccess struct {
+	RepoID     string         `json:"repo_id"`
+	TeamID     string         `json:"team_id"`
+	Permission RepoPermission `json:"permission"`
+	CreatedAt  string         `json:"created_at"`
+	UpdatedAt  string         `json:"updated_at"`
+}
+
+// 22. Release maps to the `releases` table.
+type Release struct {
+	ReleaseID             string  `json:"release_id"`
+	RepoID                string  `json:"repo_id"`
+	TagName               string  `json:"tag_name"`
+	TargetCommitish       string  `json:"target_commitish"`
+	Name                  string  `json:"name"`
+	BodyMarkdown          string  `json:"body_markdown"`
+	IsDraft               bool    `json:"is_draft"`
+	IsPrerelease          bool    `json:"is_prerelease"`
+	IsImmutable           bool    `json:"is_immutable"`
+	AttestationBlobSHA256 string  `json:"attestation_blob_sha256,omitempty"`
+	CreatedByUserID       string  `json:"created_by_user_id"`
+	PublishedAt           *string `json:"published_at,omitempty"`
+	CreatedAt             string  `json:"created_at"`
+	UpdatedAt             string  `json:"updated_at"`
+}
+
+// 23. ReleaseAsset maps to the `release_assets` table.
+type ReleaseAsset struct {
+	AssetID       string `json:"asset_id"`
+	ReleaseID     string `json:"release_id"`
+	RepoID        string `json:"repo_id"`
+	Name          string `json:"name"`
+	ContentType   string `json:"content_type"`
+	SizeBytes     int64  `json:"size_bytes"`
+	BlobSHA256    string `json:"blob_sha256"`
+	DownloadCount int64  `json:"download_count"`
+	CreatedAt     string `json:"created_at"`
+}
+
+// 24. OutboundWebhook maps to the `outbound_webhooks` table.
+type OutboundWebhook struct {
+	WebhookID       string   `json:"webhook_id"`
+	RepoID          string   `json:"repo_id"`
+	URL             string   `json:"url"`
+	Secret          string   `json:"-"`
+	Events          []string `json:"events"`
+	IsActive        bool     `json:"is_active"`
+	CreatedByUserID string   `json:"created_by_user_id"`
+	CreatedAt       string   `json:"created_at"`
+	UpdatedAt       string   `json:"updated_at"`
+}
+
+// 25. WebhookDelivery maps to the `webhook_deliveries` table.
+type WebhookDelivery struct {
+	DeliveryID   string  `json:"delivery_id"`
+	WebhookID    string  `json:"webhook_id"`
+	RepoID       string  `json:"repo_id"`
+	EventType    string  `json:"event_type"`
+	PayloadJSON  string  `json:"payload_json"`
+	StatusCode   int     `json:"status_code"`
+	ResponseBody string  `json:"response_body"`
+	AttemptCount int     `json:"attempt_count"`
+	DeliveredAt  *string `json:"delivered_at,omitempty"`
+	ErrorMessage string  `json:"error_message,omitempty"`
+	CreatedAt    string  `json:"created_at"`
+}
+
+// 26. Notification maps to the `notifications` table.
+type Notification struct {
+	NotificationID string  `json:"notification_id"`
+	UserID         string  `json:"user_id"`
+	RepoID         *string `json:"repo_id,omitempty"`
+	Kind           string  `json:"kind"`
+	Title          string  `json:"title"`
+	Body           string  `json:"body"`
+	TargetType     string  `json:"target_type"`
+	TargetID       string  `json:"target_id"`
+	IsRead         bool    `json:"is_read"`
+	ReadAt         *string `json:"read_at,omitempty"`
+	CreatedAt      string  `json:"created_at"`
+}
+
+// 27. IdempotencyRecord maps to the `idempotency_records` table.
+type IdempotencyRecord struct {
+	CacheKey     string `json:"cache_key"`
+	Method       string `json:"method"`
+	Path         string `json:"path"`
+	RequestHash  string `json:"request_hash"`
+	StatusCode   int    `json:"status_code"`
+	ContentType  string `json:"content_type"`
+	ResponseBody []byte `json:"response_body"`
+	ExpiresAt    string `json:"expires_at"`
+	CreatedAt    string `json:"created_at"`
+}
+
+// 28. RepoMemoryEntry maps to the `repo_memory_entries` table.
+type RepoMemoryEntry struct {
+	MemoryID    string `json:"memory_id"`
+	RepoID      string `json:"repo_id"`
+	Key         string `json:"key"`
+	Category    string `json:"category"`
+	Content     string `json:"content"`
+	SourceRunID string `json:"source_run_id,omitempty"`
+	UpdatedBy   string `json:"updated_by,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+// AuditEventFilter defines query criteria for ListGlobalAuditEvents.
+type AuditEventFilter struct {
+	RepoID       string
+	ActorUserID  string
+	ActorAgentID string
+	EventType    string
+	Severity     AuditSeverity
+	Outcome      AuditOutcome
+	ResourceType string
+	ResourceID   string
+	Since        string
+	Until        string
+	Cursor       string
+	Limit        int
 }

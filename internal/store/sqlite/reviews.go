@@ -213,22 +213,23 @@ const reviewCommentColumns = `
 	id, repo_id, change_id, change_revision_id, parent_comment_id,
 	author_user_id, author_agent_id, file_path, line_start, line_end, side,
 	anchor_hunk_hash, body_markdown, severity, status, resolved_by_user_id, resolved_at,
+	suggested_patch, suggestion_applied_rev_id,
 	created_at, updated_at`
 
 func scanReviewComment(sc rowScanner) (*domain.ReviewComment, error) {
 	var (
-		rc           domain.ReviewComment
-		parentID     sql.NullString
-		authorAgent  sql.NullString
-		filePath     sql.NullString
-		lineStart    sql.NullInt64
-		lineEnd      sql.NullInt64
-		side         sql.NullString
-		anchorHash   sql.NullString
-		severity     string
-		status       string
-		resolvedBy   sql.NullString
-		resolvedAt   sql.NullString
+		rc          domain.ReviewComment
+		parentID    sql.NullString
+		authorAgent sql.NullString
+		filePath    sql.NullString
+		lineStart   sql.NullInt64
+		lineEnd     sql.NullInt64
+		side        sql.NullString
+		anchorHash  sql.NullString
+		severity    string
+		status      string
+		resolvedBy  sql.NullString
+		resolvedAt  sql.NullString
 	)
 	err := sc.Scan(
 		&rc.ID,
@@ -248,6 +249,8 @@ func scanReviewComment(sc rowScanner) (*domain.ReviewComment, error) {
 		&status,
 		&resolvedBy,
 		&resolvedAt,
+		&rc.SuggestedPatch,
+		&rc.SuggestionAppliedRevID,
 		&rc.CreatedAt,
 		&rc.UpdatedAt,
 	)
@@ -295,8 +298,9 @@ func (s *Store) CreateReviewComment(ctx context.Context, comment *domain.ReviewC
 			id, repo_id, change_id, change_revision_id, parent_comment_id,
 			author_user_id, author_agent_id, file_path, line_start, line_end, side,
 			anchor_hunk_hash, body_markdown, severity, status, resolved_by_user_id, resolved_at,
+			suggested_patch, suggestion_applied_rev_id,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		comment.ID,
 		comment.RepoID,
 		comment.ChangeID,
@@ -314,6 +318,8 @@ func (s *Store) CreateReviewComment(ctx context.Context, comment *domain.ReviewC
 		string(comment.Status),
 		nullStr(comment.ResolvedByUserID),
 		nullStr(comment.ResolvedAt),
+		comment.SuggestedPatch,
+		comment.SuggestionAppliedRevID,
 		comment.CreatedAt,
 		comment.UpdatedAt,
 	)
@@ -353,6 +359,78 @@ func (s *Store) ResolveReviewComment(ctx context.Context, commentID, resolvedByU
 		SET status = 'resolved', resolved_by_user_id = ?, resolved_at = ?, updated_at = ?
 		WHERE id = ?`,
 		resolvedByUserID, resolvedAt, resolvedAt, commentID,
+	)
+	if err != nil {
+		return mapErr(err)
+	}
+	return requireAffected(res)
+}
+
+// GetReviewCommentByID fetches a single review comment by UUIDv7 ID.
+func (s *Store) GetReviewCommentByID(ctx context.Context, commentID string) (*domain.ReviewComment, error) {
+	row := s.r().QueryRowContext(ctx, `SELECT `+reviewCommentColumns+` FROM review_comments WHERE id = ?`, commentID)
+	return scanReviewComment(row)
+}
+
+// MarkCommentsOutdatedForChange transitions open line-anchored comments on changeID whose
+// file_path matches any entry in affectedPaths to status = 'outdated'.
+func (s *Store) MarkCommentsOutdatedForChange(ctx context.Context, changeID string, affectedPaths []string) (int64, error) {
+	if strings.TrimSpace(changeID) == "" {
+		return 0, fmt.Errorf("%w: change_id is required", domain.ErrInvalidInput)
+	}
+	seen := make(map[string]struct{}, len(affectedPaths))
+	paths := make([]string, 0, len(affectedPaths))
+	for _, p := range affectedPaths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		paths = append(paths, p)
+	}
+	if len(paths) == 0 {
+		return 0, nil
+	}
+
+	placeholders := make([]string, len(paths))
+	args := make([]any, 0, len(paths)+2)
+	args = append(args, domain.NowUTC(), changeID)
+	for i, p := range paths {
+		placeholders[i] = "?"
+		args = append(args, p)
+	}
+
+	res, err := s.w().ExecContext(ctx, `
+		UPDATE review_comments
+		SET status = 'outdated', updated_at = ?
+		WHERE change_id = ?
+		  AND status = 'open'
+		  AND file_path IN (`+strings.Join(placeholders, ",")+`)`,
+		args...,
+	)
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: rows affected: %w", err)
+	}
+	return n, nil
+}
+
+// UpdateCommentSuggestionApplied records the ChangeRevision ID that applied a comment's suggested_patch.
+func (s *Store) UpdateCommentSuggestionApplied(ctx context.Context, commentID, revID string) error {
+	if strings.TrimSpace(commentID) == "" || strings.TrimSpace(revID) == "" {
+		return fmt.Errorf("%w: comment_id and rev_id are required", domain.ErrInvalidInput)
+	}
+	res, err := s.w().ExecContext(ctx, `
+		UPDATE review_comments
+		SET suggestion_applied_rev_id = ?, updated_at = ?
+		WHERE id = ?`,
+		revID, domain.NowUTC(), commentID,
 	)
 	if err != nil {
 		return mapErr(err)

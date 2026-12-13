@@ -280,8 +280,8 @@ func TestMigrateIdempotencyAndPing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion() error: %v", err)
 	}
-	if ver != 1 {
-		t.Fatalf("SchemaVersion() = %d, want 1", ver)
+	if ver != 2 {
+		t.Fatalf("SchemaVersion() = %d, want 2", ver)
 	}
 }
 

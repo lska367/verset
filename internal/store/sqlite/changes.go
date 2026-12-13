@@ -288,6 +288,144 @@ func (s *Store) UpdateStack(ctx context.Context, stack *domain.ChangeStack) erro
 	return requireAffected(res)
 }
 
+// UpdateChangeStackStatus transitions a ChangeStack's status using the canonical state machine
+// (including Close: open -> closed setting closed_at, and Reopen: closed -> open clearing closed_at).
+func (s *Store) UpdateChangeStackStatus(ctx context.Context, stackID string, newStatus domain.StackStatus, updatedAt string) error {
+	if strings.TrimSpace(stackID) == "" {
+		return fmt.Errorf("%w: stack_id is required", domain.ErrInvalidInput)
+	}
+	if !newStatus.Valid() {
+		return fmt.Errorf("%w: invalid stack status %q", domain.ErrInvalidInput, newStatus)
+	}
+	if strings.TrimSpace(updatedAt) == "" {
+		updatedAt = domain.NowUTC()
+	}
+
+	return s.WithTx(ctx, func(tx domain.Store) error {
+		st := tx.(*Store)
+		var curStatusRaw string
+		if err := st.w().QueryRowContext(ctx,
+			`SELECT status FROM change_stacks WHERE id = ?`, stackID,
+		).Scan(&curStatusRaw); err != nil {
+			return mapErr(err)
+		}
+		curStatus := domain.StackStatus(curStatusRaw)
+		if curStatus != newStatus && !domain.CanTransitionStack(curStatus, newStatus) {
+			return fmt.Errorf("%w: change stack %s -> %s", domain.ErrInvalidTransition, curStatus, newStatus)
+		}
+
+		var (
+			res sql.Result
+			err error
+		)
+		switch {
+		case newStatus == domain.StackClosed:
+			res, err = st.w().ExecContext(ctx, `
+				UPDATE change_stacks
+				SET status = 'closed', closed_at = COALESCE(closed_at, ?), updated_at = ?
+				WHERE id = ?`, updatedAt, updatedAt, stackID,
+			)
+		case curStatus == domain.StackClosed && newStatus == domain.StackOpen:
+			res, err = st.w().ExecContext(ctx, `
+				UPDATE change_stacks
+				SET status = 'open', closed_at = NULL, updated_at = ?
+				WHERE id = ?`, updatedAt, stackID,
+			)
+		default:
+			res, err = st.w().ExecContext(ctx, `
+				UPDATE change_stacks
+				SET status = ?, updated_at = ?
+				WHERE id = ?`, string(newStatus), updatedAt, stackID,
+			)
+		}
+		if err != nil {
+			return mapErr(err)
+		}
+		return requireAffected(res)
+	})
+}
+
+// SelectBestOfNStack atomically selects stackID as the active candidate under (repoID, intentID),
+// clearing is_selected on all sibling stacks for the same intent within a single transaction.
+// When rank is non-nil, the selected stack's rank is updated to *rank (must be >= 1).
+func (s *Store) SelectBestOfNStack(ctx context.Context, repoID, intentID, stackID string, rank *int) error {
+	if strings.TrimSpace(repoID) == "" || strings.TrimSpace(intentID) == "" || strings.TrimSpace(stackID) == "" {
+		return fmt.Errorf("%w: repo_id, intent_id, and stack_id are required", domain.ErrInvalidInput)
+	}
+	if rank != nil && *rank < 1 {
+		return fmt.Errorf("%w: rank must be >= 1", domain.ErrInvalidInput)
+	}
+
+	now := domain.NowUTC()
+	return s.WithTx(ctx, func(tx domain.Store) error {
+		st := tx.(*Store)
+		var existingID string
+		if err := st.w().QueryRowContext(ctx, `
+			SELECT id FROM change_stacks
+			WHERE id = ? AND repo_id = ? AND intent_id = ?`,
+			stackID, repoID, intentID,
+		).Scan(&existingID); err != nil {
+			return mapErr(err)
+		}
+
+		if _, err := st.w().ExecContext(ctx, `
+			UPDATE change_stacks
+			SET is_selected = 0, updated_at = ?
+			WHERE repo_id = ? AND intent_id = ? AND id != ?`,
+			now, repoID, intentID, stackID,
+		); err != nil {
+			return mapErr(err)
+		}
+
+		var (
+			res sql.Result
+			err error
+		)
+		if rank != nil {
+			res, err = st.w().ExecContext(ctx, `
+				UPDATE change_stacks
+				SET is_selected = 1, rank = ?, updated_at = ?
+				WHERE id = ? AND repo_id = ? AND intent_id = ?`,
+				*rank, now, stackID, repoID, intentID,
+			)
+		} else {
+			res, err = st.w().ExecContext(ctx, `
+				UPDATE change_stacks
+				SET is_selected = 1, updated_at = ?
+				WHERE id = ? AND repo_id = ? AND intent_id = ?`,
+				now, stackID, repoID, intentID,
+			)
+		}
+		if err != nil {
+			return mapErr(err)
+		}
+		return requireAffected(res)
+	})
+}
+
+// UpdateChangeStackRank sets or clears (when rank is nil) the Best-of-N rank on a ChangeStack.
+func (s *Store) UpdateChangeStackRank(ctx context.Context, stackID string, rank *int, updatedAt string) error {
+	if strings.TrimSpace(stackID) == "" {
+		return fmt.Errorf("%w: stack_id is required", domain.ErrInvalidInput)
+	}
+	if rank != nil && *rank < 1 {
+		return fmt.Errorf("%w: rank must be >= 1", domain.ErrInvalidInput)
+	}
+	if strings.TrimSpace(updatedAt) == "" {
+		updatedAt = domain.NowUTC()
+	}
+	res, err := s.w().ExecContext(ctx, `
+		UPDATE change_stacks
+		SET rank = ?, updated_at = ?
+		WHERE id = ?`,
+		nullInt(rank), updatedAt, stackID,
+	)
+	if err != nil {
+		return mapErr(err)
+	}
+	return requireAffected(res)
+}
+
 const changeColumns = `
 	id, repo_id, stack_id, jj_change_id, parent_change_id, position,
 	title, description, current_revision_id, current_revision_no,

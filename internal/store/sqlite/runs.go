@@ -199,3 +199,18 @@ func (s *Store) SumTokenUsageByCapabilityToken(ctx context.Context, tokenID stri
 	}
 	return inTok, outTok, cost, nil
 }
+
+// SumAgentRunCostForToken returns total accumulated USD cost across all agent_runs
+// attributed to capability tokenID.
+func (s *Store) SumAgentRunCostForToken(ctx context.Context, tokenID string) (float64, error) {
+	var cost float64
+	err := s.r().QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(cost_usd), 0.0)
+		FROM agent_runs
+		WHERE capability_token_id = ?`, tokenID,
+	).Scan(&cost)
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return cost, nil
+}

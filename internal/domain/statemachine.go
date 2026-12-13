@@ -23,7 +23,8 @@ func CanTransitionIntent(from, to IntentStatus) bool {
 }
 
 // CanTransitionStack reports whether transitioning a ChangeStack from -> to is valid
-// according to the canonical Phase 1 (v0.1) state machine.
+// according to the canonical ChangeStack state machine (including Close: open -> closed
+// and Reopen: closed -> open).
 func CanTransitionStack(from, to StackStatus) bool {
 	if !from.Valid() || !to.Valid() {
 		return false
@@ -40,6 +41,16 @@ func CanTransitionStack(from, to StackStatus) bool {
 	default:
 		return false
 	}
+}
+
+// CanCloseStack reports whether a ChangeStack in state `from` may be closed (open -> closed).
+func CanCloseStack(from StackStatus) bool {
+	return CanTransitionStack(from, StackClosed)
+}
+
+// CanReopenStack reports whether a ChangeStack in state `from` may be reopened (closed -> open).
+func CanReopenStack(from StackStatus) bool {
+	return from == StackClosed && CanTransitionStack(from, StackOpen)
 }
 
 // CanTransitionReview reports whether transitioning a Change's review_state from -> to

@@ -129,3 +129,101 @@ func (s *Store) ListAuditEventsByRepo(ctx context.Context, repoID string, cursor
 	}
 	return items, nextCursor, nil
 }
+
+// ListGlobalAuditEvents lists audit events across repositories matching filter criteria
+// (including inclusive Since / Until UTC timestamps) newest-first using UUIDv7 keyset pagination.
+func (s *Store) ListGlobalAuditEvents(ctx context.Context, filter domain.AuditEventFilter) ([]domain.AuditEvent, string, error) {
+	lim := clampLimit(filter.Limit)
+	var (
+		clauses []string
+		args    []any
+	)
+	if v := strings.TrimSpace(filter.RepoID); v != "" {
+		clauses = append(clauses, "repo_id = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.ActorUserID); v != "" {
+		clauses = append(clauses, "actor_user_id = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.ActorAgentID); v != "" {
+		clauses = append(clauses, "actor_agent_id = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.EventType); v != "" {
+		clauses = append(clauses, "event_type = ?")
+		args = append(args, v)
+	}
+	if filter.Severity != "" {
+		if !filter.Severity.Valid() {
+			return nil, "", fmt.Errorf("%w: invalid audit severity %q", domain.ErrInvalidInput, filter.Severity)
+		}
+		clauses = append(clauses, "severity = ?")
+		args = append(args, string(filter.Severity))
+	}
+	if filter.Outcome != "" {
+		if !filter.Outcome.Valid() {
+			return nil, "", fmt.Errorf("%w: invalid audit outcome %q", domain.ErrInvalidInput, filter.Outcome)
+		}
+		clauses = append(clauses, "outcome = ?")
+		args = append(args, string(filter.Outcome))
+	}
+	if v := strings.TrimSpace(filter.ResourceType); v != "" {
+		clauses = append(clauses, "resource_type = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.ResourceID); v != "" {
+		clauses = append(clauses, "resource_id = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.Since); v != "" {
+		if _, err := domain.ParseUTC(v); err != nil {
+			return nil, "", err
+		}
+		clauses = append(clauses, "created_at >= ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.Until); v != "" {
+		if _, err := domain.ParseUTC(v); err != nil {
+			return nil, "", err
+		}
+		clauses = append(clauses, "created_at <= ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(filter.Cursor); v != "" {
+		clauses = append(clauses, "id < ?")
+		args = append(args, v)
+	}
+
+	query := `SELECT ` + auditEventColumns + ` FROM audit_events`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	query += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, lim+1)
+
+	rows, err := s.r().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, "", mapErr(err)
+	}
+	defer rows.Close()
+
+	var items []domain.AuditEvent
+	for rows.Next() {
+		item, err := scanAuditEvent(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, *item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", mapErr(err)
+	}
+
+	nextCursor := ""
+	if len(items) > lim {
+		items = items[:lim]
+		nextCursor = items[lim-1].ID
+	}
+	return items, nextCursor, nil
+}

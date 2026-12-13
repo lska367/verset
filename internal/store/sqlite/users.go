@@ -148,3 +148,101 @@ func (s *Store) UpdateUser(ctx context.Context, user *domain.User) error {
 	}
 	return requireAffected(res)
 }
+
+// ListUsers returns cursor-paginated users ordered newest-first by UUIDv7 ID.
+func (s *Store) ListUsers(ctx context.Context, cursor string, limit int) ([]domain.User, string, error) {
+	lim := clampLimit(limit)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if cursor != "" {
+		rows, err = s.r().QueryContext(ctx, `
+			SELECT `+userColumns+`
+			FROM users
+			WHERE id < ?
+			ORDER BY id DESC
+			LIMIT ?`, cursor, lim+1)
+	} else {
+		rows, err = s.r().QueryContext(ctx, `
+			SELECT `+userColumns+`
+			FROM users
+			ORDER BY id DESC
+			LIMIT ?`, lim+1)
+	}
+	if err != nil {
+		return nil, "", mapErr(err)
+	}
+	defer rows.Close()
+
+	var items []domain.User
+	for rows.Next() {
+		item, err := scanUser(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, *item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", mapErr(err)
+	}
+
+	nextCursor := ""
+	if len(items) > lim {
+		items = items[:lim]
+		nextCursor = items[lim-1].ID
+	}
+	return items, nextCursor, nil
+}
+
+// DeleteUser removes a user record by ID.
+func (s *Store) DeleteUser(ctx context.Context, userID string) error {
+	if strings.TrimSpace(userID) == "" {
+		return fmt.Errorf("%w: user id is required", domain.ErrInvalidInput)
+	}
+	res, err := s.w().ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	if err != nil {
+		return mapErr(err)
+	}
+	return requireAffected(res)
+}
+
+// UpdateUserPasswordHash replaces a user's stored password hash.
+func (s *Store) UpdateUserPasswordHash(ctx context.Context, userID string, passwordHash *string, updatedAt string) error {
+	if strings.TrimSpace(userID) == "" {
+		return fmt.Errorf("%w: user id is required", domain.ErrInvalidInput)
+	}
+	if strings.TrimSpace(updatedAt) == "" {
+		updatedAt = domain.NowUTC()
+	}
+	res, err := s.w().ExecContext(ctx, `
+		UPDATE users
+		SET password_hash = ?, updated_at = ?
+		WHERE id = ?`,
+		nullStr(passwordHash), updatedAt, userID,
+	)
+	if err != nil {
+		return mapErr(err)
+	}
+	return requireAffected(res)
+}
+
+// UpdateUserSSHKeys replaces a user's serialized SSH public keys JSON array.
+func (s *Store) UpdateUserSSHKeys(ctx context.Context, userID string, sshPublicKeysJSON string, updatedAt string) error {
+	if strings.TrimSpace(userID) == "" {
+		return fmt.Errorf("%w: user id is required", domain.ErrInvalidInput)
+	}
+	if strings.TrimSpace(updatedAt) == "" {
+		updatedAt = domain.NowUTC()
+	}
+	res, err := s.w().ExecContext(ctx, `
+		UPDATE users
+		SET ssh_public_keys_json = ?, updated_at = ?
+		WHERE id = ?`,
+		defaultJSONArray(sshPublicKeysJSON), updatedAt, userID,
+	)
+	if err != nil {
+		return mapErr(err)
+	}
+	return requireAffected(res)
+}
