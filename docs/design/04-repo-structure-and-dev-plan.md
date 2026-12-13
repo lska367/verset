@@ -72,6 +72,12 @@ verset/                                     # Verset 仓库根目录
 │   ├── verset.env.example                  # 全部 23 个规范 VERSET_* 服务端环境变量样例
 │   ├── verset.example.yaml                 # 结构化配置参考样例（逐项映射至 VERSET_* 环境变量）
 │   └── systemd/verset.service              # 裸机部署加固版 Systemd 单元模板
+├── docs/
+│   ├── assets/
+│   │   ├── verset-mark.svg                 # 独立品牌图标（64px/128px）
+│   │   ├── verset-logo-{light,dark}.svg    # Light / Dark 双极性品牌 Wordmark
+│   │   └── screenshots/                    # 14 张 2880×1800 Light/Dark 实景工作台截图（code/diff/workbench/intents/releases/tokens/audit）
+│   └── design/                             # 00–04 架构决策、Schema、VCS、MCP/API 与研发计划规范文档
 ├── scripts/
 │   ├── license-audit.sh                    # ADR-004 Go + NPM 双栈许可证红线检查脚本
 │   ├── fetch-jj-binary.sh                  # 按目标架构拉取并校验 jj v0.48.0 SHA256
@@ -202,3 +208,30 @@ verset/                                     # Verset 仓库根目录
   - 端到端回归：5/5 轮双黄金路径 + Lethal Trifecta 污点阻断通过；45s 并发混合负载（`7,535` 次 HTTP/MCP 请求 + `79` 次 Git Push）`0` 错误、无 `SQLITE_BUSY`；
   - 资源水位：空闲常驻内存 **`23 MiB`**（`< 128 MiB` 目标），混合负载峰值 **`36 MiB`**（`< 512 MiB` 上限），Goroutine 稳定在 `13–17`。
 - **明确延后至 Phase 2 / 3 的演进项**：裸金属 Firecracker / Kata MicroVM 调度、PostgreSQL HA、S3/MinIO 对象存储、SSO/OIDC/SAML/SCIM、Git LFS、SCIP/Zoekt 分布式索引、投机式多车道合并队列、Difftastic AST 语义 Diff 与 A2A v1.0 联邦。
+
+<details>
+  <summary>6 标签嵌入式 Web 工作台实景截图预览（2880×1800 Retina）</summary>
+  <br />
+  <table>
+    <tr>
+      <td width="50%" align="center">
+        <strong>Change Stacks — Diff · Agent Trace · SARIF · Suggested Change</strong><br /><br />
+        <img alt="Change Stack Diff Light" src="../assets/screenshots/diff-light.png" width="100%" />
+      </td>
+      <td width="50%" align="center">
+        <strong>Checks &amp; Review — Ed25519 DSSE · Cobertura · OTel AgentRun</strong><br /><br />
+        <img alt="Verification Evidence &amp; HITL-2 Light" src="../assets/screenshots/workbench-light.png" width="100%" />
+      </td>
+    </tr>
+    <tr>
+      <td width="50%" align="center">
+        <strong>Code Browser — Refs · Syntax Viewer · Blame · Repo Memory</strong><br /><br />
+        <img alt="Code Browser Light" src="../assets/screenshots/code-light.png" width="100%" />
+      </td>
+      <td width="50%" align="center">
+        <strong>Releases &amp; Tags — Immutable Ed25519 DSSE Releases</strong><br /><br />
+        <img alt="Immutable DSSE Releases Light" src="../assets/screenshots/releases-light.png" width="100%" />
+      </td>
+    </tr>
+  </table>
+</details>

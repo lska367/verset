@@ -42,7 +42,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/diff-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/diff-light.png" />
-    <img alt="Verset Embedded HITL Web Workbench — Change Stack Diff &amp; Review" src="docs/assets/screenshots/diff-light.png" width="100%" />
+    <img alt="Verset Embedded 6-Tab Web Workbench — Change Stack Diff with Agent Trace, Inline SARIF Diagnostics &amp; Suggested Changes" src="docs/assets/screenshots/diff-light.png" width="100%" />
   </picture>
 </p>
 
@@ -68,48 +68,75 @@ Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA 
 5. **Settings & Access** — Full `RepoPolicy` governance (`protected_branches`, `sensitive_path_globs`, `read_deny_path_globs`, `debounce_window_sec`, `allow_clean_agents_md_edit`, `secret_scan_push_enabled`, `require_attestation_on_merge`, `require_codeowners`), upstream Mirror config + opt-in bidirectional `Push Trunk` / `Sync Stack PR Upstream`, scoped `vsc_*` agent capability tokens & `vsp_*` human PATs, registered `AgentIdentity` management, SSH public keys, admin Users & Passwords, Organizations/Teams/Repo Collaborators & Teams, Outbound Webhooks with delivery history & redelivery, Archive toggle, and Danger Zone repository deletion.
 6. **Audit Ledger** — Append-only SQLite trigger-protected security, taint, verification, review, and merge event trail with `since`/`until` filtering, global admin view toggle, and authenticated **Export CSV** / **Export JSON**.
 
-### Change Stack Review & HITL-2 Merge Gate
+### Verification Evidence, Ed25519 DSSE Attestations & OTel AgentRun Timeline
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/workbench-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/workbench-light.png" />
-    <img alt="Verset Change Stack Review &amp; HITL-2 Merge Gate" src="docs/assets/screenshots/workbench-light.png" width="100%" />
+    <img alt="Verset VerificationBundle Checks, Ed25519 in-toto DSSE Verification, Cobertura Coverage &amp; OTel AgentRun Timeline" src="docs/assets/screenshots/workbench-light.png" width="100%" />
   </picture>
 </p>
 
-### Intents & HITL-1 Plan Gate
+### Intents, Multi-Step Plans & HITL-1 Plan Gate
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/intents-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/intents-light.png" />
-    <img alt="Verset Intents &amp; HITL-1 Plan Gate" src="docs/assets/screenshots/intents-light.png" width="100%" />
+    <img alt="Verset Intents, Linked Best-of-N ChangeStacks, Multi-Step PlanSpec &amp; HITL-1 Plan Gate" src="docs/assets/screenshots/intents-light.png" width="100%" />
   </picture>
 </p>
+
+### Code Browser & Immutable DSSE-Signed Releases
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Code Browser, Blame, Search, <code>AGENTS.md</code> &amp; Repo Memory</strong><br />
+      <sub>Branch/tag ref switcher, syntax-highlighted file &amp; blame views, commit log, compare diffs, archive downloads, and persistent repo memory.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/code-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/code-light.png" />
+        <img alt="Verset Code Browser, Branch Switcher, Syntax-Highlighted File Viewer &amp; Repo Memory" src="docs/assets/screenshots/code-light.png" width="100%" />
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Immutable DSSE-Signed Releases &amp; Git Tags</strong><br />
+      <sub>Ed25519 <code>in-toto</code> DSSE v1 immutable release locks, content-addressed binary assets with download counters, pre-releases, and Git tags.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/releases-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/releases-light.png" />
+        <img alt="Verset Immutable DSSE-Signed Releases, Binary Assets &amp; Git Tags" src="docs/assets/screenshots/releases-light.png" width="100%" />
+      </picture>
+    </td>
+  </tr>
+</table>
 
 ### Zero-Trust Settings, Scoped Tokens & Immutable Audit Ledger
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>Settings, Access, Mirror &amp; <code>vsc_*</code> / <code>vsp_*</code> Tokens</strong><br />
-      <sub>RBAC, Orgs/Teams, upstream Mirror, HITL &amp; attestation policies, webhooks, and scoped tokens.</sub>
+      <strong>Settings, Governance, Mirror &amp; <code>vsc_*</code> / <code>vsp_*</code> Tokens</strong><br />
+      <sub>Sticky taint enforcement (<code>CLEAN</code> / <code>TAINTED</code>) with HITL untaint, path globs, Human PATs, registered agents, RBAC, Orgs/Teams, and webhooks.</sub>
       <br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tokens-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/tokens-light.png" />
-        <img alt="Verset Settings, Mirror, Security Policy &amp; Capability Tokens" src="docs/assets/screenshots/tokens-light.png" width="100%" />
+        <img alt="Verset Settings, Zero-Trust Capability Tokens (Clean &amp; Tainted), Human PATs &amp; Agent Identities" src="docs/assets/screenshots/tokens-light.png" width="100%" />
       </picture>
     </td>
     <td width="50%" valign="top">
       <strong>Append-Only Immutable Audit Ledger</strong><br />
-      <sub>Trigger-protected security, taint, secret-scan, verification, review, and merge trail with CSV/JSON export.</sub>
+      <sub>SQLite trigger-protected security, taint block, release lock, review, and merge ledger with date filtering, global admin mode, and CSV/JSON export.</sub>
       <br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/audit-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/audit-light.png" />
-        <img alt="Verset Append-Only Immutable Audit Ledger" src="docs/assets/screenshots/audit-light.png" width="100%" />
+        <img alt="Verset Append-Only Immutable Audit Ledger with CSV and JSON Export" src="docs/assets/screenshots/audit-light.png" width="100%" />
       </picture>
     </td>
   </tr>
@@ -121,12 +148,22 @@ Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA 
   <table>
     <tr>
       <td width="50%" align="center">
-        <strong>Light Mode (Default)</strong><br /><br />
-        <img alt="Verset Workbench Light Mode" src="docs/assets/screenshots/diff-light.png" width="100%" />
+        <strong>Light Mode (Default) — Change Stack Diff</strong><br /><br />
+        <img alt="Verset Workbench Light Mode — Change Stack Diff" src="docs/assets/screenshots/diff-light.png" width="100%" />
       </td>
       <td width="50%" align="center">
-        <strong>Dark Mode</strong><br /><br />
-        <img alt="Verset Workbench Dark Mode" src="docs/assets/screenshots/diff-dark.png" width="100%" />
+        <strong>Dark Mode — Change Stack Diff</strong><br /><br />
+        <img alt="Verset Workbench Dark Mode — Change Stack Diff" src="docs/assets/screenshots/diff-dark.png" width="100%" />
+      </td>
+    </tr>
+    <tr>
+      <td width="50%" align="center">
+        <strong>Light Mode — Code Browser</strong><br /><br />
+        <img alt="Verset Code Browser Light Mode" src="docs/assets/screenshots/code-light.png" width="100%" />
+      </td>
+      <td width="50%" align="center">
+        <strong>Dark Mode — Immutable DSSE Releases</strong><br /><br />
+        <img alt="Verset Immutable DSSE Releases Dark Mode" src="docs/assets/screenshots/releases-dark.png" width="100%" />
       </td>
     </tr>
   </table>
