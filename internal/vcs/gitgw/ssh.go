@@ -31,6 +31,7 @@ var (
 type SSHServer struct {
 	cfg         *config.Config
 	repos       domain.RepositoryStore
+	access      domain.RepoAccessStore
 	users       domain.UserStore
 	hooks       *HookServer
 	gitBin      string
@@ -79,6 +80,7 @@ func NewSSHServer(deps GatewayDeps) (*SSHServer, error) {
 	srv := &SSHServer{
 		cfg:         deps.Config,
 		repos:       deps.Repos,
+		access:      resolveRepoAccessStore(deps.Access, deps.Repos),
 		users:       deps.Users,
 		hooks:       deps.Hooks,
 		gitBin:      gitBin,
@@ -361,7 +363,7 @@ func (s *SSHServer) executeGitService(
 	}
 
 	isWrite := service == "git-receive-pack"
-	if !authorizeHumanAction(user, nil, repo, isWrite) {
+	if !authorizeHumanAction(ctx, s.access, user, nil, repo, isWrite) {
 		_, _ = fmt.Fprintln(ch.Stderr(), "fatal: permission denied for repository operation")
 		return 1
 	}

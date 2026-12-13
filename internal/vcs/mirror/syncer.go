@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -95,6 +96,15 @@ func WithGetenvFunc(fn func(string) string) Option {
 	}
 }
 
+// WithHTTPClient overrides the HTTP client used for upstream provider REST API writebacks.
+func WithHTTPClient(client *http.Client) Option {
+	return func(s *Syncer) {
+		if client != nil {
+			s.httpClient = client
+		}
+	}
+}
+
 type inflightCall struct {
 	done   chan struct{}
 	res    *SyncResult
@@ -113,6 +123,7 @@ type Syncer struct {
 	fetchTimeout   time.Duration
 	knownHostsPath string
 	getenv         func(string) string
+	httpClient     *http.Client
 
 	flightMu sync.Mutex
 	flights  map[string]*inflightCall
@@ -131,6 +142,7 @@ func NewSyncer(cfg *config.Config, store domain.Store, engine jjengine.Engine, o
 		gitBin:       gitBin,
 		fetchTimeout: defaultFetchTimeout,
 		getenv:       os.Getenv,
+		httpClient:   &http.Client{Timeout: 30 * time.Second},
 		flights:      make(map[string]*inflightCall),
 	}
 	for _, opt := range opts {
@@ -293,8 +305,13 @@ func (s *Syncer) executeSync(ctx context.Context, repoID string) (*SyncResult, e
 	}
 
 	// Lock-protected fast-forward & jj import happens inside jjengine.ImportMirrorRefs.
+	upstreamTrunkRef := ""
+	if strings.TrimSpace(repo.MirrorUpstreamTrunkBranch) != "" {
+		upstreamTrunkRef = "refs/mirrors/upstream/heads/" + strings.TrimSpace(repo.MirrorUpstreamTrunkBranch)
+	}
 	impRes, impErr := s.engine.ImportMirrorRefs(ctx, jjengine.MirrorImportRequest{
-		RepoID: repo.ID,
+		RepoID:           repo.ID,
+		UpstreamTrunkRef: upstreamTrunkRef,
 	})
 	if impErr != nil {
 		if errors.Is(impErr, jjengine.ErrMirrorDiverged) {

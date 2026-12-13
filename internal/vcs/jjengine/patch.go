@@ -1419,3 +1419,236 @@ func (s *Service) MergeStack(ctx context.Context, req MergeStackRequest) (*Merge
 		JJOpID:            newOpID,
 	}, nil
 }
+
+// RebasedChangeInfo captures the post-rebase commit metadata, changed files, and conflict status
+// for a single Jujutsu change inside a rebased ChangeStack.
+type RebasedChangeInfo struct {
+	JJChangeID    string   `json:"jj_change_id"`
+	NewCommitSHA  string   `json:"new_commit_sha"`
+	NewTreeSHA    string   `json:"new_tree_sha"`
+	ParentSHAs    []string `json:"parent_shas,omitempty"`
+	HasConflicts  bool     `json:"has_conflicts"`
+	ConflictFiles []string `json:"conflict_files"`
+	ChangedFiles  []string `json:"changed_files"`
+}
+
+// RebaseStackResult summarizes the outcome of an explicit stack rebase onto trunk.
+type RebaseStackResult struct {
+	TrunkBranch  string              `json:"trunk_branch"`
+	TrunkHeadSHA string              `json:"trunk_head_sha"`
+	JJOpID       string              `json:"jj_op_id"`
+	HasConflicts bool                `json:"has_conflicts"`
+	Changes      []RebasedChangeInfo `json:"changes"`
+}
+
+func validateJJChangeIDArg(id string) (string, error) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") {
+		return "", fmt.Errorf("%w: invalid jj change id %q", domain.ErrInvalidInput, id)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum {
+			return "", fmt.Errorf("%w: invalid character in jj change id %q", domain.ErrInvalidInput, id)
+		}
+	}
+	return trimmed, nil
+}
+
+// RebaseStackOntoTrunk acquires the repository write lock, imports any fresh Git refs into jj,
+// rebases the ordered change stack starting at orderedChangeIDs[0] onto trunkBranch (rolling back
+// transactionally via jj op restore on unexpected failure), exports Git refs, and returns per-change
+// commit/tree SHAs, changed file paths, and conflict status so HITL can preserve unchanged-tree
+// approvals and mark outdated review comments.
+func (s *Service) RebaseStackOntoTrunk(ctx context.Context, repoPath, trunkBranch string, orderedChangeIDs []string) (*RebaseStackResult, error) {
+	if len(orderedChangeIDs) == 0 {
+		return nil, fmt.Errorf("%w: orderedChangeIDs must not be empty", domain.ErrInvalidInput)
+	}
+	cleanChangeIDs := make([]string, 0, len(orderedChangeIDs))
+	seen := make(map[string]struct{}, len(orderedChangeIDs))
+	for _, rawID := range orderedChangeIDs {
+		cid, err := validateJJChangeIDArg(rawID)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[cid]; !dup {
+			seen[cid] = struct{}{}
+			cleanChangeIDs = append(cleanChangeIDs, cid)
+		}
+	}
+
+	target, err := s.resolveRepoTarget(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	if !target.hasJJ {
+		return nil, fmt.Errorf("%w: jj repository not initialized at %q", domain.ErrNotFound, repoPath)
+	}
+
+	if target.isManaged {
+		lock, lErr := s.locks.AcquireWriteLock(ctx, target.repoID)
+		if lErr != nil {
+			return nil, lErr
+		}
+		defer lock.Unlock()
+	}
+
+	trunkBranch = strings.TrimSpace(trunkBranch)
+	if trunkBranch == "" {
+		if target.isManaged && s.store != nil {
+			if repo, rErr := s.store.GetRepositoryByID(ctx, target.repoID); rErr == nil && repo != nil {
+				trunkBranch = repo.DefaultBranch
+			}
+		}
+		if trunkBranch == "" {
+			trunkBranch = s.resolveDefaultBranchName(ctx, target.gitDir)
+		}
+	}
+	if err := s.validateBranchName(ctx, trunkBranch); err != nil {
+		return nil, err
+	}
+
+	if err := s.ensureRepoConfig(ctx, target.paths, trunkBranch); err != nil {
+		return nil, err
+	}
+
+	preOpID, err := s.getCurrentJJOpID(ctx, target.paths)
+	if err != nil {
+		return nil, err
+	}
+	preRefs, err := s.gitShowRefsMap(ctx, target.gitDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := writeTxJournal(target.paths.journalPath, txJournal{
+		TxID:       domain.MustNewID(),
+		TxKind:     "stack_rebase",
+		RepoID:     target.repoID,
+		PreJJOpID:  preOpID,
+		PreGitRefs: preRefs,
+	}); err != nil {
+		return nil, err
+	}
+
+	rollback := func() {
+		_ = s.opRestoreAndExport(context.Background(), target.paths, preOpID)
+		_ = s.restoreGitRefs(context.Background(), target.gitDir, preRefs)
+		_ = removeTxJournal(target.paths.journalPath)
+	}
+
+	// Ensure jj sees any commits pushed/merged into trunkBranch before rebasing.
+	if _, err := s.runJJ(ctx, target.paths, "git", "import"); err != nil {
+		rollback()
+		return nil, fmt.Errorf("jjengine: jj git import before stack rebase: %w", err)
+	}
+
+	trunkSHA, hasTrunk, err := s.gitRevParseOptional(ctx, target.gitDir, "refs/heads/"+trunkBranch)
+	if err != nil {
+		rollback()
+		return nil, err
+	}
+	if !hasTrunk || trunkSHA == "" {
+		rollback()
+		return nil, fmt.Errorf("%w: trunk branch %q not found", domain.ErrNotFound, trunkBranch)
+	}
+
+	bottomChangeID := cleanChangeIDs[0]
+	if _, err := s.runJJ(ctx, target.paths, "rebase", "-s", bottomChangeID, "--onto", trunkSHA); err != nil {
+		rollback()
+		return nil, fmt.Errorf("jjengine: rebase stack from %s onto %s: %w", bottomChangeID, trunkBranch, err)
+	}
+
+	revset := strings.Join(cleanChangeIDs, " | ")
+	rebasedCommits, err := s.jjLogCommits(ctx, target.paths, revset)
+	if err != nil {
+		rollback()
+		return nil, fmt.Errorf("jjengine: inspect rebased stack changes: %w", err)
+	}
+	byChangeID := make(map[string]JJCommitInfo, len(rebasedCommits))
+	for _, c := range rebasedCommits {
+		// If a change became divergent, prefer the non-empty/first resolved entry only if unambiguous.
+		if _, exists := byChangeID[c.ChangeID]; !exists {
+			byChangeID[c.ChangeID] = c
+		}
+	}
+
+	anyConflicts := false
+	for _, cid := range cleanChangeIDs {
+		info, ok := byChangeID[cid]
+		if !ok {
+			rollback()
+			return nil, fmt.Errorf("%w: change %s not found after rebase", domain.ErrNotFound, cid)
+		}
+		if info.Conflict {
+			anyConflicts = true
+		}
+	}
+
+	// Export updated Git refs. When conflicts exist on a bookmarked commit, jj still writes commit
+	// objects to repo.git and only warns/skips updating the conflicted bookmark.
+	if _, expErr := s.runJJ(ctx, target.paths, "git", "export"); expErr != nil && !anyConflicts {
+		rollback()
+		return nil, fmt.Errorf("jjengine: jj git export after stack rebase: %w", expErr)
+	}
+
+	changesOut := make([]RebasedChangeInfo, 0, len(cleanChangeIDs))
+	for _, cid := range cleanChangeIDs {
+		info := byChangeID[cid]
+		meta, err := s.readGitCommitMeta(ctx, target.gitDir, info.CommitID)
+		if err != nil {
+			rollback()
+			return nil, fmt.Errorf("jjengine: read rebased commit %s (%s): %w", cid, info.CommitID, err)
+		}
+		stats, err := s.readCommitDiffStats(ctx, target.gitDir, info.CommitID)
+		if err != nil {
+			rollback()
+			return nil, fmt.Errorf("jjengine: diff stats for rebased commit %s (%s): %w", cid, info.CommitID, err)
+		}
+		conflictFiles := []string{}
+		if info.Conflict {
+			conflictFiles, err = s.getConflictPaths(ctx, target.paths, info.CommitID)
+			if err != nil {
+				rollback()
+				return nil, fmt.Errorf("jjengine: resolve --list for %s (%s): %w", cid, info.CommitID, err)
+			}
+		}
+		parents := info.Parents
+		if parents == nil {
+			parents = []string{}
+		}
+		changesOut = append(changesOut, RebasedChangeInfo{
+			JJChangeID:    cid,
+			NewCommitSHA:  info.CommitID,
+			NewTreeSHA:    meta.TreeSHA,
+			ParentSHAs:    parents,
+			HasConflicts:  info.Conflict,
+			ConflictFiles: conflictFiles,
+			ChangedFiles:  stats.TouchedPaths,
+		})
+	}
+
+	newOpID, err := s.getCurrentJJOpID(ctx, target.paths)
+	if err != nil {
+		rollback()
+		return nil, err
+	}
+
+	if target.isManaged && s.store != nil {
+		if repo, rErr := s.store.GetRepositoryByID(ctx, target.repoID); rErr == nil && repo != nil {
+			repo.JJLastOpID = &newOpID
+			repo.UpdatedAt = domain.NowUTC()
+			_ = s.store.UpdateRepository(ctx, repo)
+		}
+	}
+
+	_ = removeTxJournal(target.paths.journalPath)
+	return &RebaseStackResult{
+		TrunkBranch:  trunkBranch,
+		TrunkHeadSHA: trunkSHA,
+		JJOpID:       newOpID,
+		HasConflicts: anyConflicts,
+		Changes:      changesOut,
+	}, nil
+}

@@ -123,6 +123,12 @@ func (s *Service) GitVersion() string { return s.gitVersion }
 // JJVersion returns the resolved jj semantic version string.
 func (s *Service) JJVersion() string { return s.jjVersion }
 
+// GitBin returns the resolved absolute git binary path.
+func (s *Service) GitBin() string { return s.gitBin }
+
+// Store returns the backing domain.Store used by the VCS engine.
+func (s *Service) Store() domain.Store { return s.store }
+
 // ActivePushLeaseCount reports currently leased push locks (useful for diagnostics and tests).
 func (s *Service) ActivePushLeaseCount() int { return s.locks.activeLeaseCount() }
 

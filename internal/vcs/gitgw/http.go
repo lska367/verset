@@ -31,6 +31,7 @@ var gitProtocolPattern = regexp.MustCompile(`^version=[12]$`)
 type GatewayDeps struct {
 	Config         *config.Config
 	Repos          domain.RepositoryStore
+	Access         domain.RepoAccessStore
 	Users          domain.UserStore
 	Tokens         *auth.TokenService
 	Audits         domain.AuditStore
@@ -45,6 +46,7 @@ type GatewayDeps struct {
 type HTTPHandler struct {
 	cfg    *config.Config
 	repos  domain.RepositoryStore
+	access domain.RepoAccessStore
 	tokens *auth.TokenService
 	audits domain.AuditStore
 	hooks  *HookServer
@@ -74,6 +76,7 @@ func NewHTTPHandler(deps GatewayDeps) (*HTTPHandler, error) {
 	h := &HTTPHandler{
 		cfg:    deps.Config,
 		repos:  deps.Repos,
+		access: resolveRepoAccessStore(deps.Access, deps.Repos),
 		tokens: deps.Tokens,
 		audits: deps.Audits,
 		hooks:  deps.Hooks,
@@ -383,7 +386,7 @@ func (h *HTTPHandler) resolveAndAuthorize(w http.ResponseWriter, r *http.Request
 			h.writeHTTPAuthError(w, err)
 			return nil, nil, false
 		}
-		if !authorizeHumanAction(user, claims, repo, isWrite) {
+		if !authorizeHumanAction(ctx, h.access, user, claims, repo, isWrite) {
 			http.Error(w, "forbidden for repository action", http.StatusForbidden)
 			return nil, nil, false
 		}
@@ -435,7 +438,24 @@ func (h *HTTPHandler) verifiedRepoGitDir(w http.ResponseWriter, repoID string) (
 	return gitDir, true
 }
 
-func authorizeHumanAction(user *domain.User, claims *domain.TokenClaims, repo *domain.Repository, isWrite bool) bool {
+func resolveRepoAccessStore(explicit domain.RepoAccessStore, repos domain.RepositoryStore) domain.RepoAccessStore {
+	if explicit != nil {
+		return explicit
+	}
+	if access, ok := repos.(domain.RepoAccessStore); ok {
+		return access
+	}
+	return nil
+}
+
+func authorizeHumanAction(
+	ctx context.Context,
+	accessStore domain.RepoAccessStore,
+	user *domain.User,
+	claims *domain.TokenClaims,
+	repo *domain.Repository,
+	isWrite bool,
+) bool {
 	if user == nil || !user.IsActive || repo == nil {
 		return false
 	}
@@ -454,7 +474,53 @@ func authorizeHumanAction(user *domain.User, claims *domain.TokenClaims, repo *d
 	if claims != nil && claims.RepoID != "" && claims.RepoID != repo.ID {
 		return false
 	}
-	return true
+
+	// Global administrators and repository owners have read/write access (subject to archived/viewer/scope checks above).
+	if user.Role == domain.UserRoleAdmin || repo.OwnerID == user.ID {
+		return true
+	}
+
+	var effectivePerm domain.RepoPermission
+	if accessStore != nil {
+		perm, err := accessStore.GetEffectiveRepoPermission(ctx, repo.ID, user.ID)
+		if err != nil {
+			return false
+		}
+		effectivePerm = perm
+	}
+
+	switch repo.Visibility {
+	case domain.VisibilityPrivate:
+		if accessStore == nil {
+			return false
+		}
+		if isWrite {
+			return effectivePerm.AtLeast(domain.RepoPermissionWrite)
+		}
+		return effectivePerm.AtLeast(domain.RepoPermissionRead)
+
+	case domain.VisibilityInternal:
+		if isWrite {
+			return effectivePerm.AtLeast(domain.RepoPermissionWrite)
+		}
+		return true
+
+	case domain.VisibilityPublic:
+		if isWrite {
+			return effectivePerm.AtLeast(domain.RepoPermissionWrite)
+		}
+		return true
+
+	default:
+		// Fail closed on unrecognized visibility values.
+		if accessStore == nil {
+			return false
+		}
+		if isWrite {
+			return effectivePerm.AtLeast(domain.RepoPermissionWrite)
+		}
+		return effectivePerm.AtLeast(domain.RepoPermissionRead)
+	}
 }
 
 func extractGitHTTPToken(rawAuth string) (string, bool) {

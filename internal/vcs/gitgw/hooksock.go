@@ -2,6 +2,7 @@ package gitgw
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,8 +10,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -102,8 +106,20 @@ type hookRPCResponse struct {
 // HookServer serves hook RPC calls over $VERSET_DATA_DIR/tmp/control.sock and coordinates
 // PushLease transactions across pre-receive, proc-receive, and post-receive.
 type HookServer struct {
+	// SecretScanner optionally overrides the built-in secret scanner invoked during pre-receive
+	// when repository/global push secret scanning is enabled.
+	SecretScanner func(content []byte, path string) (ruleID string, preview string, found bool)
+	// GlobalSecretScanEnabled controls the global default for repository push secret scanning
+	// (initialized from cfg.SecretScanEnabled).
+	GlobalSecretScanEnabled bool
+	// Store optionally supplies a domain.Store for immutable release tag checks, repository policy
+	// lookup, and security audit logging. Automatically discovered from engine when nil.
+	Store domain.Store
+
+	cfg      *config.Config
 	sockPath string
 	hookBin  string
+	gitBin   string
 	engine   jjengine.Engine
 
 	mu       sync.Mutex
@@ -113,6 +129,14 @@ type HookServer struct {
 
 	sessMu   sync.RWMutex
 	sessions map[string]*pushSession
+}
+
+type engineStoreProvider interface {
+	Store() domain.Store
+}
+
+type engineGitBinProvider interface {
+	GitBin() string
 }
 
 // NewHookServer constructs a HookServer targeting $VERSET_DATA_DIR/tmp/control.sock.
@@ -126,12 +150,35 @@ func NewHookServer(cfg *config.Config, engine jjengine.Engine, hookBin string) (
 	if err := cfg.EnsureDataDirs(); err != nil {
 		return nil, fmt.Errorf("gitgw: ensure data dirs: %w", err)
 	}
+
+	var discoveredStore domain.Store
+	if sp, ok := engine.(engineStoreProvider); ok {
+		discoveredStore = sp.Store()
+	}
+	gitBin := ""
+	if gp, ok := engine.(engineGitBinProvider); ok {
+		gitBin = gp.GitBin()
+	}
+	if strings.TrimSpace(gitBin) == "" {
+		if resolved, err := resolveGitBinary(cfg, ""); err == nil {
+			gitBin = resolved
+		} else if strings.TrimSpace(cfg.GitBin) != "" {
+			gitBin = cfg.GitBin
+		} else {
+			gitBin = config.DefaultGitBin
+		}
+	}
+
 	sockPath := filepath.Join(cfg.TmpDir(), "control.sock")
 	return &HookServer{
-		sockPath: sockPath,
-		hookBin:  resolveExecHookBin(hookBin),
-		engine:   engine,
-		sessions: make(map[string]*pushSession),
+		GlobalSecretScanEnabled: cfg.SecretScanEnabled,
+		Store:                   discoveredStore,
+		cfg:                     cfg,
+		sockPath:                sockPath,
+		hookBin:                 resolveExecHookBin(hookBin),
+		gitBin:                  gitBin,
+		engine:                  engine,
+		sessions:                make(map[string]*pushSession),
 	}, nil
 }
 
@@ -388,6 +435,16 @@ func (s *HookServer) handlePreReceive(ctx context.Context, sess *pushSession, re
 		return hookRPCResponse{OK: false, Error: msg, StderrLines: []string{"verset: " + msg}}
 	}
 
+	// Scan quarantined push objects for leaked secrets before acquiring the exclusive
+	// repository write lock (quarantine directory is isolated per git-receive-pack process).
+	if err := s.scanPushSecrets(ctx, sess, req); err != nil {
+		return hookRPCResponse{
+			OK:          false,
+			Error:       err.Error(),
+			StderrLines: []string{fmt.Sprintf("verset: pre-receive rejected: %v", err)},
+		}
+	}
+
 	mergedOpts := make(map[string]string, len(req.PushOptions))
 	for k, v := range req.PushOptions {
 		mergedOpts[k] = v
@@ -425,7 +482,7 @@ func (s *HookServer) handlePreReceive(ctx context.Context, sess *pushSession, re
 	sess.pushOptions = mergedOpts
 	sess.hasNonProcRefs = containsNonProcRefs(req.Updates)
 
-	if err := s.engine.ValidatePushObjects(ctx, lease, req.Updates); err != nil {
+	abortPreReceive := func(err error) hookRPCResponse {
 		abortCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.engine.AbortPushLease(abortCtx, lease.PushTxID)
 		cancel()
@@ -436,6 +493,14 @@ func (s *HookServer) handlePreReceive(ctx context.Context, sess *pushSession, re
 			Error:       err.Error(),
 			StderrLines: []string{fmt.Sprintf("verset: pre-receive rejected: %v", err)},
 		}
+	}
+
+	if err := s.engine.ValidatePushObjects(ctx, lease, req.Updates); err != nil {
+		return abortPreReceive(err)
+	}
+
+	if err := s.checkImmutableReleaseTags(ctx, sess, req.Updates); err != nil {
+		return abortPreReceive(err)
 	}
 
 	return hookRPCResponse{OK: true}
@@ -817,4 +882,551 @@ func writeHookLines(w io.Writer, lines []string) {
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(w, line)
 	}
+}
+
+const maxSecretScanBlobBytes = 2 * 1024 * 1024 // 2 MiB per-blob scan cap
+
+type hookSecretRule struct {
+	id string
+	re *regexp.Regexp
+}
+
+var defaultHookSecretRules = []hookSecretRule{
+	{id: "aws-access-key-id", re: regexp.MustCompile(`\b((?:AKIA|ASIA)[0-9A-Z]{16})\b`)},
+	{id: "github-token", re: regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,})\b`)},
+	{id: "verset-token", re: regexp.MustCompile(`\b(vs[pc]_[A-Za-z0-9_-]{24,})\b`)},
+	{id: "anthropic-api-key", re: regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_-]{20,})\b`)},
+	{id: "openai-api-key", re: regexp.MustCompile(`\b(sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,})\b`)},
+	{id: "private-key-pem", re: regexp.MustCompile(`(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----)`)},
+	{id: "slack-token", re: regexp.MustCompile(`\b(xox[baprs]-[0-9A-Za-z-]{10,})\b`)},
+	{id: "stripe-live-key", re: regexp.MustCompile(`\b([sr]k_live_[0-9A-Za-z]{20,})\b`)},
+	{id: "google-api-key", re: regexp.MustCompile(`\b(AIza[0-9A-Za-z_-]{35})\b`)},
+}
+
+func (s *HookServer) resolveStore() domain.Store {
+	if s.Store != nil {
+		return s.Store
+	}
+	if sp, ok := s.engine.(engineStoreProvider); ok {
+		return sp.Store()
+	}
+	return nil
+}
+
+func (s *HookServer) recordHookSecurityDeny(ctx context.Context, sess *pushSession, eventType string, meta map[string]any) {
+	st := s.resolveStore()
+	if st == nil || sess == nil {
+		return
+	}
+	metaJSON := "{}"
+	if b, err := json.Marshal(meta); err == nil {
+		metaJSON = string(b)
+	}
+	var actorUserID, actorAgentID, tokenID *string
+	if sess.operatorID != "" {
+		v := sess.operatorID
+		actorUserID = &v
+	}
+	if sess.agentID != "" {
+		v := sess.agentID
+		actorAgentID = &v
+	}
+	if sess.tokenID != "" {
+		v := sess.tokenID
+		tokenID = &v
+	}
+	repoID := sess.repoID
+	ev := domain.AuditEvent{
+		ID:                domain.MustNewID(),
+		RepoID:            &repoID,
+		ActorUserID:       actorUserID,
+		ActorAgentID:      actorAgentID,
+		CapabilityTokenID: tokenID,
+		EventType:         eventType,
+		Severity:          domain.AuditSeveritySecurityBlock,
+		ResourceType:      "repository",
+		ResourceID:        &repoID,
+		Outcome:           domain.AuditOutcomeDenied,
+		ClientIP:          sess.clientIP,
+		RequestID:         sess.requestID,
+		MetadataJSON:      metaJSON,
+		CreatedAt:         domain.NowUTC(),
+	}
+	if err := st.AppendAuditEvent(ctx, &ev); err != nil && ev.CapabilityTokenID != nil {
+		ev.CapabilityTokenID = nil
+		_ = st.AppendAuditEvent(ctx, &ev)
+	}
+}
+
+func (s *HookServer) checkImmutableReleaseTags(ctx context.Context, sess *pushSession, updates []jjengine.RefUpdate) error {
+	st := s.resolveStore()
+	if st == nil {
+		return nil
+	}
+	relStore, ok := st.(domain.ReleaseStore)
+	if !ok || relStore == nil {
+		return nil
+	}
+	for _, upd := range updates {
+		if !strings.HasPrefix(upd.RefName, "refs/tags/") {
+			continue
+		}
+		tagName := strings.TrimPrefix(upd.RefName, "refs/tags/")
+		if tagName == "" {
+			continue
+		}
+		locked, err := relStore.IsTagLockedImmutable(ctx, sess.repoID, tagName)
+		if err != nil {
+			return fmt.Errorf("check immutable release lock for tag %q: %w", tagName, err)
+		}
+		if locked {
+			s.recordHookSecurityDeny(ctx, sess, "vcs.push_immutable_tag_denied", map[string]any{
+				"tag_name": tagName,
+				"ref_name": upd.RefName,
+				"old_oid":  upd.OldOID,
+				"new_oid":  upd.NewOID,
+			})
+			return fmt.Errorf("%w: tag %q is locked by an immutable release and cannot be modified or deleted", domain.ErrReleaseImmutable, tagName)
+		}
+	}
+	return nil
+}
+
+func (s *HookServer) scanPushSecrets(ctx context.Context, sess *pushSession, req *hookRPCRequest) error {
+	policy := domain.DefaultRepoPolicy()
+	if st := s.resolveStore(); st != nil {
+		if repo, err := st.GetRepositoryByID(ctx, sess.repoID); err == nil && repo != nil {
+			if parsed, pErr := repo.Policy(); pErr == nil {
+				policy = parsed
+			}
+		}
+	}
+	if !policy.EffectiveSecretScanPush(s.GlobalSecretScanEnabled) {
+		return nil
+	}
+
+	newOIDs := make([]string, 0, len(req.Updates))
+	seenOID := make(map[string]struct{}, len(req.Updates))
+	for _, upd := range req.Updates {
+		if upd.NewOID == "" || upd.NewOID == jjengine.ZeroOID {
+			continue
+		}
+		if _, dup := seenOID[upd.NewOID]; !dup {
+			seenOID[upd.NewOID] = struct{}{}
+			newOIDs = append(newOIDs, upd.NewOID)
+		}
+	}
+	if len(newOIDs) == 0 {
+		return nil
+	}
+
+	gitDir, err := repoGitDirPath(s.cfg, sess.repoID)
+	if err != nil {
+		return err
+	}
+	qEnv := buildQuarantineHookGitEnv(gitDir, req.QuarantineDir, req.AlternateDirs)
+
+	// Single git invocation collects all newly introduced commits and their raw file/blob changes.
+	logArgs := make([]string, 0, 12+len(newOIDs))
+	logArgs = append(logArgs, "log", "--format=%x00COMMIT %H%x00", "--raw", "--no-abbrev", "-r", "--first-parent", "--root", "--no-renames", "-z")
+	logArgs = append(logArgs, newOIDs...)
+	logArgs = append(logArgs, "--not", "--all")
+
+	rawOut, err := s.runHookGit(ctx, qEnv, logArgs...)
+	if err != nil {
+		// Fallback when a push mixes a non-commit tag object: filter to commit-peelable OIDs.
+		commitOIDs := make([]string, 0, len(newOIDs))
+		for _, oid := range newOIDs {
+			if out, rErr := s.runHookGit(ctx, qEnv, "rev-parse", "--verify", "--quiet", oid+"^{commit}"); rErr == nil {
+				if c := strings.TrimSpace(string(out)); c != "" {
+					commitOIDs = append(commitOIDs, c)
+				}
+			}
+		}
+		if len(commitOIDs) == 0 {
+			return nil
+		}
+		fallbackArgs := make([]string, 0, 12+len(commitOIDs))
+		fallbackArgs = append(fallbackArgs, "log", "--format=%x00COMMIT %H%x00", "--raw", "--no-abbrev", "-r", "--first-parent", "--root", "--no-renames", "-z")
+		fallbackArgs = append(fallbackArgs, commitOIDs...)
+		fallbackArgs = append(fallbackArgs, "--not", "--all")
+		rawOut, err = s.runHookGit(ctx, qEnv, fallbackArgs...)
+		if err != nil {
+			return fmt.Errorf("secret scan git log: %w", err)
+		}
+	}
+	if len(rawOut) == 0 {
+		return nil
+	}
+
+	entries, err := parseHookLogRawDiffZ(rawOut)
+	if err != nil {
+		return err
+	}
+
+	type blobRef struct {
+		commitSHA string
+		entry     hookRawDiffEntry
+	}
+	uniqueBlobs := make([]string, 0, len(entries))
+	blobRefs := make(map[string]blobRef, len(entries))
+	for _, item := range entries {
+		e := item.entry
+		if strings.HasPrefix(e.Status, "D") {
+			continue
+		}
+		if e.NewMode == "120000" || e.NewMode == "160000" {
+			continue
+		}
+		if e.NewBlob == "" || e.NewBlob == jjengine.ZeroOID {
+			continue
+		}
+		if _, exists := blobRefs[e.NewBlob]; !exists {
+			blobRefs[e.NewBlob] = blobRef{commitSHA: item.commitSHA, entry: e}
+			uniqueBlobs = append(uniqueBlobs, e.NewBlob)
+		}
+	}
+	if len(uniqueBlobs) == 0 {
+		return nil
+	}
+
+	// Single git cat-file --batch invocation streams all candidate blobs with bounded memory.
+	blobs, err := s.readQuarantineBlobsBatch(ctx, qEnv, uniqueBlobs, maxSecretScanBlobBytes)
+	if err != nil {
+		return fmt.Errorf("secret scan cat-file batch: %w", err)
+	}
+
+	for _, blobSHA := range uniqueBlobs {
+		content := blobs[blobSHA]
+		if len(content) == 0 || isLikelyBinaryBytes(content) {
+			continue
+		}
+		ref := blobRefs[blobSHA]
+		ruleID, preview, lineNo, found := s.scanContentForSecret(content, ref.entry.DstPath)
+		if !found {
+			continue
+		}
+
+		// For modified files, avoid false-blocking edits to unrelated lines when the exact
+		// finding already existed in OldBlob and no newly added lines introduce a secret.
+		if ref.entry.OldBlob != "" && ref.entry.OldBlob != jjengine.ZeroOID {
+			addedBytes, diffErr := s.extractAddedDiffLines(ctx, qEnv, ref.entry.OldBlob, ref.entry.NewBlob)
+			if diffErr == nil {
+				if addRule, addPrev, _, addFound := s.scanContentForSecret(addedBytes, ref.entry.DstPath); addFound {
+					ruleID = addRule
+					preview = addPrev
+				} else if oldMap, oldErr := s.readQuarantineBlobsBatch(ctx, qEnv, []string{ref.entry.OldBlob}, maxSecretScanBlobBytes); oldErr == nil {
+					oldRule, oldPrev, _, oldFound := s.scanContentForSecret(oldMap[ref.entry.OldBlob], ref.entry.DstPath)
+					if oldFound && oldRule == ruleID && oldPrev == preview {
+						continue
+					}
+				}
+			}
+		}
+
+		s.recordHookSecurityDeny(ctx, sess, "vcs.push_secret_detected", map[string]any{
+			"commit_sha": ref.commitSHA,
+			"path":       ref.entry.DstPath,
+			"rule_id":    ruleID,
+			"line":       lineNo,
+			"preview":    preview,
+		})
+		if lineNo > 0 {
+			return fmt.Errorf("%w: rule=%s path=%s line=%d preview=%s", domain.ErrSecretDetected, ruleID, ref.entry.DstPath, lineNo, preview)
+		}
+		return fmt.Errorf("%w: rule=%s path=%s preview=%s", domain.ErrSecretDetected, ruleID, ref.entry.DstPath, preview)
+	}
+	return nil
+}
+
+func (s *HookServer) scanContentForSecret(content []byte, filePath string) (ruleID, preview string, lineNo int, found bool) {
+	if s.SecretScanner != nil {
+		r, p, ok := s.SecretScanner(content, filePath)
+		if !ok {
+			return "", "", 0, false
+		}
+		if strings.TrimSpace(r) == "" {
+			r = "custom-secret"
+		}
+		if strings.TrimSpace(p) == "" {
+			p = "****"
+		}
+		return r, p, 0, true
+	}
+	return defaultScanSecret(content, filePath)
+}
+
+func defaultScanSecret(content []byte, filePath string) (ruleID, preview string, lineNo int, found bool) {
+	if len(content) == 0 || isLikelyBinaryBytes(content) {
+		return "", "", 0, false
+	}
+	normPath := strings.TrimPrefix(filepath.ToSlash(filePath), "./")
+	if strings.HasPrefix(normPath, ".git/") {
+		return "", "", 0, false
+	}
+
+	sc := bufio.NewScanner(bytes.NewReader(content))
+	sc.Buffer(make([]byte, 0, 64*1024), maxSecretScanBlobBytes+1024)
+	curLine := 0
+	for sc.Scan() {
+		curLine++
+		line := sc.Text()
+		for _, rule := range defaultHookSecretRules {
+			matches := rule.re.FindAllStringSubmatch(line, -1)
+			for _, m := range matches {
+				if len(m) < 2 {
+					continue
+				}
+				token := m[1]
+				if isSecretPlaceholder(token) {
+					continue
+				}
+				return rule.id, redactSecretPreview(token), curLine, true
+			}
+		}
+	}
+	return "", "", 0, false
+}
+
+func isSecretPlaceholder(token string) bool {
+	upper := strings.ToUpper(token)
+	for _, marker := range []string{"EXAMPLE", "DUMMY", "REDACTED", "PLACEHOLDER", "YOUR_KEY", "FAKE", "XXXX"} {
+		if strings.Contains(upper, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactSecretPreview(match string) string {
+	if strings.HasPrefix(match, "-----BEGIN ") {
+		prefix := match
+		if len(prefix) > 27 {
+			prefix = prefix[:27]
+		}
+		return prefix + "...[REDACTED]"
+	}
+	if len(match) <= 4 {
+		return "****"
+	}
+	keep := 4
+	if idx := strings.IndexByte(match, '_'); idx > 0 && idx < 10 {
+		keep = idx + 1
+	}
+	if keep > len(match)-2 {
+		keep = 4
+	}
+	return match[:keep] + "****"
+}
+
+func isLikelyBinaryBytes(data []byte) bool {
+	limit := min(len(data), 8192)
+	return bytes.IndexByte(data[:limit], 0) >= 0
+}
+
+func buildQuarantineHookGitEnv(gitDir, quarantineDir, alternateDirs string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "GIT_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_TERMINAL_PROMPT", "LC_ALL":
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_DIR="+gitDir)
+	if strings.TrimSpace(quarantineDir) != "" {
+		env = append(env, "GIT_OBJECT_DIRECTORY="+quarantineDir)
+		alt := strings.TrimSpace(alternateDirs)
+		if alt == "" {
+			alt = filepath.Join(gitDir, "objects")
+		}
+		env = append(env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+alt)
+	}
+	return env
+}
+
+func (s *HookServer) runHookGit(ctx context.Context, env []string, args ...string) ([]byte, error) {
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, s.gitBin, args...)
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s failed: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
+type hookRawDiffEntry struct {
+	OldMode string
+	NewMode string
+	OldBlob string
+	NewBlob string
+	Status  string
+	SrcPath string
+	DstPath string
+}
+
+type hookLogDiffItem struct {
+	commitSHA string
+	entry     hookRawDiffEntry
+}
+
+func parseHookLogRawDiffZ(raw []byte) ([]hookLogDiffItem, error) {
+	parts := bytes.Split(raw, []byte{0})
+	var items []hookLogDiffItem
+	curCommit := ""
+	for i := 0; i < len(parts); i++ {
+		tok := bytes.TrimLeft(parts[i], "\r\n")
+		if len(tok) == 0 {
+			continue
+		}
+		if bytes.HasPrefix(tok, []byte("COMMIT ")) {
+			curCommit = strings.TrimSpace(string(tok[len("COMMIT "):]))
+			continue
+		}
+		if tok[0] != ':' {
+			continue
+		}
+		fields := strings.Fields(string(tok[1:]))
+		if len(fields) < 5 {
+			return nil, fmt.Errorf("unexpected git log --raw header %q", string(tok))
+		}
+		status := fields[4]
+		entry := hookRawDiffEntry{
+			OldMode: fields[0],
+			NewMode: fields[1],
+			OldBlob: fields[2],
+			NewBlob: fields[3],
+			Status:  status,
+		}
+		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
+			if i+2 >= len(parts) {
+				return nil, errors.New("truncated rename record in git log --raw")
+			}
+			entry.SrcPath = string(parts[i+1])
+			entry.DstPath = string(parts[i+2])
+			i += 2
+		} else {
+			if i+1 >= len(parts) {
+				return nil, errors.New("truncated path record in git log --raw")
+			}
+			entry.DstPath = string(parts[i+1])
+			i++
+		}
+		items = append(items, hookLogDiffItem{commitSHA: curCommit, entry: entry})
+	}
+	return items, nil
+}
+
+func (s *HookServer) readQuarantineBlobsBatch(ctx context.Context, qEnv []string, blobSHAs []string, maxBytes int64) (map[string][]byte, error) {
+	result := make(map[string][]byte, len(blobSHAs))
+	if len(blobSHAs) == 0 {
+		return result, nil
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	var stdinBuf bytes.Buffer
+	for _, sha := range blobSHAs {
+		stdinBuf.WriteString(sha)
+		stdinBuf.WriteByte('\n')
+	}
+
+	cmd := exec.CommandContext(cctx, s.gitBin, "cat-file", "--batch")
+	cmd.Env = qEnv
+	cmd.Stdin = &stdinBuf
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	br := bufio.NewReaderSize(stdout, 64*1024)
+	for _, reqSHA := range blobSHAs {
+		headerLine, err := br.ReadString('\n')
+		if err != nil {
+			_ = cmd.Wait()
+			return nil, fmt.Errorf("read cat-file batch header: %w", err)
+		}
+		header := strings.TrimRight(headerLine, "\r\n")
+		fields := strings.Fields(header)
+		if len(fields) < 2 {
+			continue
+		}
+		if fields[1] == "missing" {
+			continue
+		}
+		if len(fields) < 3 {
+			continue
+		}
+		objType := fields[1]
+		sizeVal, pErr := strconv.ParseInt(fields[2], 10, 64)
+		if pErr != nil || sizeVal < 0 {
+			continue
+		}
+		if objType != "blob" || sizeVal == 0 {
+			if _, dErr := io.CopyN(io.Discard, br, sizeVal+1); dErr != nil {
+				_ = cmd.Wait()
+				return nil, dErr
+			}
+			continue
+		}
+
+		readLen := min(sizeVal, maxBytes)
+		buf := make([]byte, readLen)
+		if _, rErr := io.ReadFull(br, buf); rErr != nil {
+			_ = cmd.Wait()
+			return nil, rErr
+		}
+		// Drain any unread remainder plus the trailing LF delimiter emitted by git cat-file --batch.
+		if remain := (sizeVal - readLen) + 1; remain > 0 {
+			if _, dErr := io.CopyN(io.Discard, br, remain); dErr != nil {
+				_ = cmd.Wait()
+				return nil, dErr
+			}
+		}
+		result[reqSHA] = buf
+	}
+
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return result, nil
+}
+
+func (s *HookServer) extractAddedDiffLines(ctx context.Context, qEnv []string, oldBlob, newBlob string) ([]byte, error) {
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, s.gitBin, "diff", "--no-color", "--no-ext-diff", "-U0", oldBlob, newBlob)
+	cmd.Env = qEnv
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var added bytes.Buffer
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 0, 64*1024), maxSecretScanBlobBytes+1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "+++") {
+			continue
+		}
+		if strings.HasPrefix(line, "+") {
+			added.WriteString(line[1:])
+			added.WriteByte('\n')
+		}
+	}
+	return added.Bytes(), nil
 }
