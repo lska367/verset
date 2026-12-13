@@ -26,8 +26,9 @@ Phase 1 (v0.1) 的四份详细设计文档与后续全部源码实现必须**一
 | **VCS 逻辑变更键** | `jj_change_id`（`TEXT`） | Jujutsu 原生稳定 Change ID，不随 Rebase/Amend 改变 |
 | **时间戳格式** | ISO-8601 UTC 字符串（`TEXT`，RFC 3339，如 `2026-12-12T19:45:00Z`） | 跨数据库、REST、MCP 与前端统一以 UTC `Z` 结尾序列化 |
 
-### 1.2 规范数据库表名（14 张核心表）
-`users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events`
+### 1.2 规范数据库表名（Schema v2：28 张表 = 14 张 Phase 1 核心表 + 14 张单节点扩展表）
+- **Migration `00001_init_schema.sql`（14 张核心表）**：`users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events`
+- **Migration `00002_comprehensive_features.sql`（14 张扩展表，详见 [01-database-schema.md](./01-database-schema.md) 第 3.2 节）**：`user_sessions`, `organizations`, `organization_members`, `teams`, `team_members`, `repository_collaborators`, `repository_teams`, `releases`, `release_assets`, `outbound_webhooks`, `webhook_deliveries`, `notifications`, `idempotency_records`, `repo_memory_entries`
 
 ### 1.3 规范枚举值（Schema / API / UI 严格一致）
 | 表.字段 | 允许枚举值（区分大小写） |
@@ -43,12 +44,12 @@ Phase 1 (v0.1) 的四份详细设计文档与后续全部源码实现必须**一
 | 协议通道 | 规范路径 / 格式 | 鉴权与边界要求 |
 | :--- | :--- | :--- |
 | **Git Smart HTTP** | `/{owner}/{repo}.git/...` | 兼容标准 `git clone/fetch/push` 及 AGit-Flow（`refs/for/...`） |
-| **REST API** | `/api/v1/...` | 人类会话鉴权（Web/PAT）或受限机器路由 |
-| **MCP Server** | `/mcp`（Streamable HTTP） | 强制 `Authorization: Bearer vsc_<token>` 鉴权 |
-| **Agent Capability Token** | `Authorization: Bearer vsc_<token>` | 绑定 `operator_id × agent_identity_id × repo_id` 及可选 `intent_id`、`path_globs` 与 `taint` 状态 |
+| **REST API & Observability** | `/api/v1/...`、`/metrics`、`/api/v1/openapi.json` | 支持 Cookie 会话（`verset_session` + `X-CSRF-Token`）、人类 PAT（`vsp_`）与受限 `vsc_` 令牌；全链路仓库 RBAC 校验与 SQLite 持久化 `Idempotency-Key` |
+| **MCP Server** | `/mcp`（Streamable HTTP）与 `verset mcp stdio` | 强制 `Authorization: Bearer vsc_<token>`（或 `stdio` `--token`/`VERSET_MCP_TOKEN`）；8 Resources · 14 Tools · 3 Prompts；`2026-07-28` 无状态模式要求 `Mcp-Name` 头 |
+| **Agent Capability Token** | `Authorization: Bearer vsc_<token>` | 绑定 `operator_id × agent_identity_id × repo_id` 及可选 `intent_id`、写/读拒绝 `path_globs`、成本/并发沙箱配额与 `taint` 状态 |
 
-### 1.5 规范 Go 包结构（14 个顶层路径）
-`cmd/verset`, `internal/config`, `internal/domain`, `internal/store/sqlite`, `internal/auth`, `internal/vcs/gitgw`, `internal/vcs/jjengine`, `internal/vcs/mirror`, `internal/context/repomap`, `internal/mcp`, `internal/api`, `internal/verify`, `internal/hitl`, `web/`
+### 1.5 规范 Go 包结构（15 个顶层路径）
+`cmd/verset`, `internal/config`, `internal/domain`, `internal/store/sqlite`, `internal/auth`, `internal/events`, `internal/vcs/gitgw`, `internal/vcs/jjengine`, `internal/vcs/mirror`, `internal/context/repomap`, `internal/mcp`, `internal/api`, `internal/verify`, `internal/hitl`, `web/`
 
 ---
 
@@ -60,7 +61,7 @@ Phase 1 (v0.1) 的四份详细设计文档与后续全部源码实现必须**一
 * **决策**：采用 Apache-2.0 从零构建轻量原生控制面内核，第一天即围绕 `Intent`、`ChangeStack`、`Operator × Agent` 与 `VerificationBundle` 建模；同时在 Phase 1 内置基于隔离命名空间（`refs/mirrors/upstream/*`）的上游 Git Mirror 拉取能力，支持与现有 GitHub/GitLab/Forgejo 仓库低摩擦并存试用。
 * **结果与约束**：
   * 必须维持核心域模型的简洁独立，禁止反向退化为只代理 GitHub API 的薄插件；
-  * Phase 1 先落地单向/定时与触发式上游拉取镜像（`internal/vcs/mirror`），双向 PR 回写留待 Phase 2。
+  * 默认策略保持**单向拉取镜像（Pull-Only）**；现已按 Opt-in 模式补充双向回写能力（`VERSET_MIRROR_PUSH_ENABLED=false` 默认关闭，须同时开启仓库级 `mirror_bidirectional=true` 方可通过 `POST .../mirror/push` 推送主干或同步上游 PR/MR）。
 
 ### ADR-002：首发目标用户群——5–50 人 AI-Native 研发团队与自部署开发者
 * **状态**：`[已拍板 / Accepted]`
@@ -144,21 +145,23 @@ v0.1 所有模块的接口设计与测试验收必须能够完整跑通以下两
 
 ---
 
-## 4. Phase 1 (v0.1) 明确不做什么 (Explicit Non-Goals)
+## 4. 演进边界与仍属 Phase 2 / 3 的非目标项 (Remaining Explicit Non-Goals)
 
-为确保 3–4 人小团队在 M1–M5 周期内扎实交付可用系统，以下能力**严禁在 v0.1 阶段实现或代码渗入**（仅在必要处保留轻量数据结构外键或接口抽象）：
+> [!NOTE]
+> **当前单节点全功能交付增量（Waves 1–5）**：在严格遵守 `ADR-001 ~ ADR-006` 与单节点百 MB 内存红线的前提下，当前实现已补齐完整的单节点协作与治理闭环——包括 Schema v2（28 张表）、私有/内部/公开仓库 RBAC 与组织/团队层级、Web Cookie 会话与 CSRF、代码浏览器/Blame/Compare/Archive/CODEOWNERS/推送密钥扫描、不可变 Release 与 Ed25519 `in-toto` DSSE v1 签章、SARIF 2.1.0/Cobertura 解析、SSRF 加固的 `allowlist_proxy` 沙箱出口代理、Best-of-N 候选栈择优与行内 Suggested Changes、SSE/出站 Webhook/站内通知、MCP `stdio` 与 8 Resources / 14 Tools / 3 Prompts、Prometheus `/metrics` 与 OpenAPI 3.1、全量客户端 CLI 及 6 标签 Web 工作台。
 
-1. **禁止引入交互式多候选比选与复杂语义 Diff UI**：
-   - **不做** 前端 **Best-of-N 多候选并排比选 UI**（DB 仅在 `intents` 与 `change_stacks` 间预留 `1:N` 关联及排序字段，交互界面延后至 v0.1.5 / Phase 2）；
-   - **不做** Difftastic 级 **AST 结构化语义 Diff 渲染引擎**（v0.1 的 Tree-sitter 仅用于服务端提取 Repo Map 签名骨架与前端基础语法高亮，行级对比使用标准文本 Diff）。
-2. **禁止自研重型微虚机调度集群**：
-   - **不做** 裸金属 **Firecracker MicroVM 调度器**、Huge Pages 内存快照热池、跨节点分布式 Worker 编排或 Kata K8s 控制器（Phase 2 实现；v0.1 仅保留 `SandboxProvider` Go 接口并交付本地 `rootless_container` / `dagger` CLI 与 `external_webhook` 适配器）。
-3. **禁止全仓编译级图谱与常驻大内存搜索引擎**：
-   - **不做** 多语言 **SCIP** 分布式编译索引器、**Zoekt** 内存映射 Trigram 服务或强制性的 **`pgvector`** 向量数据库集群（Phase 2 按需热插拔）。
-4. **禁止投机式多车道并发合并队列**：
-   - **不做** Stack-Aware Batching、失败二分定位（Bisection）、目录作用域并行轨道（Scope-aware Lanes）及自动 Conflict-Resolver Agent（v0.1 仅提供目标分支写锁下的串行保护合并与 `jj` 冲突状态标注）。
-5. **禁止联邦网络与周边全栈 DevOps 膨胀功能**：
-   - **不做** **A2A v1.0** 跨网络 Agent 发现委派、ActivityPub / ATProto 跨实例联邦、多租户 SaaS 计费结算（Credits/Stripe）、复杂 Jira 甘特图看板、Wiki、Package Registry（Docker/NPM/Maven）及自托管大模型推理引擎（平台仅提供元数据与外部 Agent 协同，不直接托管 LLM 权重）。
+以下重型分布式、硬件虚拟化与企业联邦能力仍明确留在 **Phase 2 / Phase 3**，当前单节点版本**不引入**：
+
+1. **不做 AST 结构化语义 Diff 渲染引擎**：
+   - 当前提供 Unified / Split 文本 Diff、Structural Outline 大纲导航、行级 Agent Trace 归属与 SARIF 诊断标注；Difftastic 级 AST 语义 Diff 留待后续阶段。
+2. **不做裸金属微虚机集群调度**：
+   - **不做** 裸金属 **Firecracker MicroVM 调度器**、Huge Pages 内存快照热池、跨节点分布式 Worker 编排或 Kubernetes **Kata Containers** 控制器（Phase 2 基于现有 `SandboxProvider` / `SnapshotCapableProvider` 接口热插拔实现）。
+3. **不做分布式编译级图谱、常驻大内存搜索与多节点存储**：
+   - **不做** 多语言 **SCIP** 分布式编译索引器、**Zoekt** 内存映射 Trigram 服务、**PostgreSQL HA 集群**、**S3 / MinIO** 对象存储后端、**Git LFS** 服务端与 **`pgvector`** 向量库集群（Schema 与接口已预留平滑演进）。
+4. **不做投机式多车道并发合并队列**：
+   - **不做** Stack-Aware Batching、失败二分定位（Bisection）、目录作用域并行轨道（Scope-aware Lanes）及自动 Conflict-Resolver Agent（当前保持目标分支写锁下的确定性串行合并、显式 Rebase 与 `jj` 一等冲突标注）。
+5. **不做联邦网络、企业 SSO/SCIM 与周边 DevOps 膨胀功能**：
+   - **不做** **SSO / OIDC / SAML / SCIM** 身份联邦、**A2A v1.0** 跨实例 Agent 发现委派、ActivityPub / ATProto 跨实例联邦、多租户 SaaS 计费结算（Credits/Stripe）、复杂 Jira 甘特图看板、Wiki、Package Registry（Docker/NPM/Maven）及自托管大模型推理引擎。
 
 ---
 

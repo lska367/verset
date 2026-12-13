@@ -7,7 +7,7 @@
 
   <p>
     <strong>Open-source, AI-native code hosting &amp; human-agent collaboration forge.</strong><br />
-    Single static Go binary · Jujutsu (<code>jj</code>) Change Stacks · Zero-Trust MCP · Reproducible Verification Bundles
+    Single static Go binary · Jujutsu (<code>jj</code>) Change Stacks · Zero-Trust MCP (HTTP &amp; stdio) · Reproducible DSSE Verification Bundles
   </p>
 
   <p>
@@ -18,7 +18,7 @@
     <a href="docs/design/02-vcs-and-jj-engine.md"><img src="https://img.shields.io/badge/Git-%E2%89%A52.42.0-F05032.svg?logo=git&amp;logoColor=white" alt="Git >= 2.42.0" /></a>
   </p>
   <p>
-    <a href="docs/design/03-mcp-and-api-contracts.md"><img src="https://img.shields.io/badge/MCP-2025--11--25_%7C_2026--07--28-1a7f37.svg" alt="MCP Dual-Mode Protocol" /></a>
+    <a href="docs/design/03-mcp-and-api-contracts.md"><img src="https://img.shields.io/badge/MCP-2025--11--25_%7C_2026--07--28_%7C_stdio-1a7f37.svg" alt="MCP Dual-Mode HTTP &amp; stdio Protocol" /></a>
     <a href="THIRD_PARTY_NOTICES"><img src="https://img.shields.io/badge/Supply_Chain-100%25_Permissive-1a7f37.svg" alt="100% Permissive Dependencies (ADR-004)" /></a>
     <a href="DESIGN.md"><img src="https://img.shields.io/badge/UI-DESIGN.md_Primer-1f2328.svg" alt="DESIGN.md GitHub Primer UI" /></a>
     <a href="https://github.com/lska367/verset/stargazers"><img src="https://img.shields.io/github/stars/lska367/verset?style=flat&amp;logo=github" alt="GitHub Stars" /></a>
@@ -29,9 +29,11 @@
   <p>
     <a href="#embedded-web-workbench">Web Workbench</a> &middot;
     <a href="#quick-start-with-docker-compose">Quick Start</a> &middot;
+    <a href="#cli-reference">CLI</a> &middot;
     <a href="#connecting-git-clients">Git &amp; AGit-Flow</a> &middot;
     <a href="#connecting-mcp-clients">MCP Gateway</a> &middot;
-    <a href="#contributing--pr-process">Contributing</a> &middot;
+    <a href="#rest-api-observability--events">REST &amp; Metrics</a> &middot;
+    <a href="#configuration--systemd">Config</a> &middot;
     <a href="#documentation">Docs</a>
   </p>
 </div>
@@ -46,22 +48,27 @@
 
 **Verset** is an open-source, AI-native code hosting and human-agent collaboration platform licensed under the **Apache-2.0** license.
 
-Designed for 5–50 person AI-native engineering teams and self-hosted developers, Verset replaces loose Branch-PR workflows with four natively linked primitives:
+Designed for 5–50 person AI-native engineering teams and self-hosted developers, Verset replaces loose Branch-PR workflows with four natively linked primitives — backed by a complete single-node code forge:
 
-1. **Intent / Spec (`Intent`)** — Task specifications, repository rules (`AGENTS.md`), and **HITL-1 Plan Gate** approval snapshots before write scopes are unlocked.
-2. **Stable Change Stack (`ChangeStack` & `Change`)** — Jujutsu (`jj`) concurrency semantics anchored on immutable `jj_change_id` values, first-class conflicts, and operation-log recovery, while maintaining 100% standard `git` HTTP/SSH and AGit-Flow compatibility.
-3. **Agent Run / Trajectory (`AgentRun`)** — Structured `OpenTelemetry GenAI` (`gen_ai.*`) and `Agent Trace` execution telemetry with content-addressed blob storage.
-4. **Reproducible Verification (`VerificationBundle`)** — Evidence bundles bound to `(change_id, tree_sha)` with environment digests, test/SAST summaries, flaky tracking, and isolated sandbox adapters (`rootless_container`, `dagger`, `external_webhook`).
+1. **Intent / Spec (`Intent`)** — Task specifications, repository rules (`AGENTS.md`), structured multi-step implementation plans, and **HITL-1 Plan Gate** approval snapshots before write scopes are unlocked.
+2. **Stable Change Stack (`ChangeStack` & `Change`)** — Jujutsu (`jj`) concurrency semantics anchored on immutable `jj_change_id` values, first-class conflicts, explicit rebase onto trunk, Best-of-N candidate selection, threaded inline suggested changes, and operation-log recovery — while maintaining 100% standard `git` HTTP/SSH, AGit-Flow, and read-only Code Browser/Blame/Compare/Archive compatibility.
+3. **Agent Run / Trajectory (`AgentRun`)** — Structured `OpenTelemetry GenAI` (`gen_ai.*`), OTLP/HTTP JSON trace ingestion, and `Agent Trace` line-level provenance with content-addressed blob storage and persistent per-repo memory (`repo_memory_entries`).
+4. **Reproducible Verification (`VerificationBundle`)** — Evidence bundles bound to `(change_id, tree_sha)` with environment digests, SARIF 2.1.0 inline diff annotations, Cobertura XML coverage reports & deltas, flaky tracking, Ed25519 **`in-toto` DSSE v1** cryptographic attestations, and isolated sandbox adapters (`rootless_container` with SSRF-hardened `allowlist_proxy`, `dagger`, `external_webhook`).
 
 ---
 
 ## Embedded Web Workbench
 
-Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA directly inside the static Go binary (`//go:embed all:build`), styled from [DESIGN.md](DESIGN.md) with automatic **Light / Dark** theme polarity (screenshots below automatically match your GitHub appearance).
+Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA directly inside the static Go binary (`//go:embed all:build`), styled from [DESIGN.md](DESIGN.md) with Light default and Light/Dark theme polarity, URL history routing (`tab`, `repo`, `stack_id`, `intent_id`, `change`, `ref`, `path`), dual-mode **Cookie Session (`verset_session` + `X-CSRF-Token`) / Human PAT (`vsp_*`)** authentication, a real-time **SSE Notifications drawer** (`/api/v1/events/stream`), and **6 top-level workspace tabs**:
+
+1. **Code** — Branch/Tag ref switcher (create/delete branches), directory tree browser, syntax-highlighted file viewer & XSS-safe Markdown preview, line-by-line `git blame`, paginated commit history, `base..head` compare diff viewer, `.tar.gz`/`.zip` archive downloads, lexical code search, `AGENTS.md` viewer, and persistent `Repo Memory` viewer/editor.
+2. **Change Stacks** — Stacked `jj` changes with Unified/Split diff toggle, Structural Outline jump bar, persistent per-file Viewed checkboxes, inline **SARIF** diagnostic annotations, threaded comments (`parent_comment_id`) with Reply/Resolve & one-click **Apply Suggestion** (`suggested_patch` / `` ```suggestion ``), Close/Reopen/Rebase onto Trunk actions, Best-of-N candidate rank/winner selection, `CODEOWNERS` badges, Cobertura coverage & image/binary artifact inspection, and Ed25519 DSSE signature verification before atomic HITL-2 merge.
+3. **Intents & Plan Gate** — Spec Markdown rendering, linked `ChangeStack` jumps with Best-of-N winner badges, interactive **Multi-Step Plan Editor** (`order`, `title`, `rationale`, `files`, `depends_on_orders`), and HITL-1 plan approval unlocking scoped agent write globs.
+4. **Releases & Tags** — Release management (Draft / Pre-release / Published / **Immutable DSSE-Signed**), Markdown release notes, content-addressed asset upload & download counters, one-way **Lock Immutable** workflow (protecting release tags in Git `pre-receive` even from admins), and Git Tags management.
+5. **Settings & Access** — Full `RepoPolicy` governance (`protected_branches`, `sensitive_path_globs`, `read_deny_path_globs`, `debounce_window_sec`, `allow_clean_agents_md_edit`, `secret_scan_push_enabled`, `require_attestation_on_merge`, `require_codeowners`), upstream Mirror config + opt-in bidirectional `Push Trunk` / `Sync Stack PR Upstream`, scoped `vsc_*` agent capability tokens & `vsp_*` human PATs, registered `AgentIdentity` management, SSH public keys, admin Users & Passwords, Organizations/Teams/Repo Collaborators & Teams, Outbound Webhooks with delivery history & redelivery, Archive toggle, and Danger Zone repository deletion.
+6. **Audit Ledger** — Append-only SQLite trigger-protected security, taint, verification, review, and merge event trail with `since`/`until` filtering, global admin view toggle, and authenticated **Export CSV** / **Export JSON**.
 
 ### Change Stack Review & HITL-2 Merge Gate
-
-Inspect stacked `jj` changes, verify conflict-free graph status and `tree_sha`-bound `VerificationBundle` evidence, enforce server-side `Author ≠ Approver` isolation, and execute atomic rebase & fast-forward serial merges.
 
 <p align="center">
   <picture>
@@ -72,8 +79,6 @@ Inspect stacked `jj` changes, verify conflict-free graph status and `tree_sha`-b
 </p>
 
 ### Intents & HITL-1 Plan Gate
-
-Review an agent's structured implementation plan — ordered `planned_changes`, requested `target_path_globs`, and verification commands — and explicitly approve before unlocking scoped write permissions.
 
 <p align="center">
   <picture>
@@ -88,8 +93,8 @@ Review an agent's structured implementation plan — ordered `planned_changes`, 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>Repository Mirror, HITL Policy &amp; <code>vsc_*</code> Tokens</strong><br />
-      <sub>Upstream Git mirroring, <code>require_plan_gate</code> / <code>require_verification</code> policies, and scoped agent capability tokens.</sub>
+      <strong>Settings, Access, Mirror &amp; <code>vsc_*</code> / <code>vsp_*</code> Tokens</strong><br />
+      <sub>RBAC, Orgs/Teams, upstream Mirror, HITL &amp; attestation policies, webhooks, and scoped tokens.</sub>
       <br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tokens-dark.png" />
@@ -99,7 +104,7 @@ Review an agent's structured implementation plan — ordered `planned_changes`, 
     </td>
     <td width="50%" valign="top">
       <strong>Append-Only Immutable Audit Ledger</strong><br />
-      <sub>SQLite trigger-protected security, taint, verification, review, and merge event trail with live filtering.</sub>
+      <sub>Trigger-protected security, taint, secret-scan, verification, review, and merge trail with CSV/JSON export.</sub>
       <br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/audit-dark.png" />
@@ -133,23 +138,34 @@ Review an agent's structured implementation plan — ordered `planned_changes`, 
 
 ---
 
-## Core Security & Identity Model
+## Security, Identity & Governance Architecture
 
-- **Dual-Subject Identity (`Operator × AgentIdentity`)**: Separates the accountable human operator (`operator_id`) from the autonomous coding/reviewing agent (`agent_identity_id`), eliminating `Author = Approver` deadlocks while strictly blocking self-approval by agents at both policy and database layers.
-- **Scoped Capability Tokens (`vsc_*`) & Taint Isolation**: Short-lived tokens bound to `operator_id × agent_identity_id × repo_id` (and optional `intent_id`), path allowlists/denylists, token/cost budgets, and sticky taint tracking (`clean | tainted | quarantined`) to structurally break the Lethal Trifecta.
-- **Human CLI PATs (`vsp_*`)**: Separate credential class for human CLI, REST HITL, and Git operations (strictly blocked on `/mcp`).
+- **Airtight Repository RBAC**: Enforces `private`, `internal`, and `public` visibility across REST API, Git Smart HTTP, Git SSH, OTLP traces, and SSE streams via `read`, `triage`, `write`, `maintain`, and `admin` permissions resolved across repository ownership, direct collaborators, hierarchical organization teams, and org roles (with uniform `403` anti-probing semantics).
+- **Dual-Subject Identity (`Operator × AgentIdentity`)**: Separates the accountable human operator (`operator_id`) from the autonomous coding/reviewing agent (`agent_identity_id`), eliminating `Author = Approver` deadlocks while physically blocking agent self-approval at both policy and SQLite `CHECK` layers.
+- **Browser Sessions + Human PATs + Scoped Agent Tokens**:
+  - **Web Sessions**: bcrypt (cost 10) passwords, `HttpOnly` + `SameSite=Lax` `verset_session` cookie (SHA-256 stored hash), and constant-time `X-CSRF-Token` (`verset_csrf`) verification on unsafe HTTP methods.
+  - **Human CLI PATs (`vsp_*`)**: Human CLI, REST HITL, and Git credentials (strictly rejected on `/mcp`).
+  - **Scoped Agent Capability Tokens (`vsc_*`)**: Short-lived single-repo tokens bound to `operator_id × agent_identity_id × repo_id` (and optional `intent_id`), write/deny path globs, `read_deny_path_globs` enforcement across RepoMap/search/compare/file reads, runtime `max_cost_usd` & `max_concurrent_sandboxes` quota enforcement, and persistent sticky taint tracking (`clean | tainted | quarantined`) that breaks the Lethal Trifecta.
+- **SSRF-Hardened Sandbox Egress (`allowlist_proxy`) & Webhooks**: `rootless_container` runs with `--network=none` by default and fails closed whenever tainted or the allowlist is empty; when `allowlist_proxy` is enabled on a clean session, Verset spawns an ephemeral host HTTP/HTTPS `CONNECT` proxy that enforces exact/wildcard host rules and blocks loopback, RFC1918, link-local/cloud metadata, ULA, CGNAT, and reserved IPs with single-resolve direct-IP dialing. The same SSRF IP/dial protection guards outbound webhooks and external context fetches.
+- **Quarantine Push Secret Scanning & Release Supply-Chain Security**:
+  - Scans newly introduced Git blobs in `GIT_QUARANTINE_PATH` before acquiring the repo write lock (AWS, GitHub, Verset `vsc_`/`vsp_`, Anthropic, OpenAI, PEM private keys, Slack, Stripe, Google keys; strictly redacted previews; audited as `vcs.push_secret_detected`).
+  - Automatically signs completed `VerificationBundle`s and locked immutable `Release`s with a persistent Ed25519 key (`$VERSET_DATA_DIR/keys/attestation_ed25519.pem`) using **`in-toto` DSSE v1** (`in-toto-dsse-v1`). Locked release tags are rejected on update/delete in Git `pre-receive` even for admins.
+  - Enforces optional `require_attestation_on_merge` and `require_codeowners` (`CODEOWNERS` last-match-wins across `@user`, email, and `@org/team`) merge gates.
 
-## Phase 1 (v0.1) Architecture
+## Single-Node Architecture & Verified Footprint
 
-- **Control Plane**: Single static Go binary (`cmd/verset`, Go `1.26+`, `CGO_ENABLED=0`) bundling embedded SQLite WAL (`modernc.org/sqlite` + `goose/v3`), `chi/v5` HTTP router, SSH Git gateway (`golang.org/x/crypto/ssh`), controlled `git` + `jj` engine (`jj v0.48.0`, `git >= 2.42.0`), `/mcp` Streamable HTTP gateway, and embedded static HITL web console (`web/build/`).
-- **Permissive-Only Supply Chain**: Strict **Apache-2.0** compliance across all Go and NPM dependencies (`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unlicense`, `0BSD` only — verified via `scripts/license-audit.sh`).
-- **Unified Runtime Storage**: All persistent state resides under `$VERSET_DATA_DIR` (default `/var/lib/verset`): `db/verset.db`, `repos/`, `blobs/sha256/`, `tmp/`, and `backups/`.
+- **Control Plane**: Single static Go binary (`cmd/verset`, Go `1.26+`, `CGO_ENABLED=0`) bundling embedded SQLite WAL (**schema v2, 28 tables** via `modernc.org/sqlite` + `goose/v3`), `chi/v5` HTTP router, SSH Git gateway (`golang.org/x/crypto/ssh`), write-locked `git` + `jj` engine (`jj >= 0.48.0`, `git >= 2.42.0`), dual-mode `/mcp` + `stdio` server, SSE/webhook event dispatcher, Prometheus `/metrics` + OpenAPI 3.1, and embedded 6-tab SvelteKit SPA (`web/build/`).
+- **Permissive-Only Supply Chain (ADR-004)**: 100% Apache-2.0 / MIT / BSD / ISC / Unlicense / 0BSD across all Go modules and NPM packages (verified via `./scripts/license-audit.sh`).
+- **Unified Runtime Storage**: All state lives under `$VERSET_DATA_DIR` (default `/var/lib/verset`): `db/verset.db`, `repos/`, `blobs/sha256/` (with scheduled & CLI GC), `keys/attestation_ed25519.pem`, `tmp/`, and `backups/`.
+- **Verified Container Footprint** (`./scripts/e2e-container.sh` on `debian:trixie-slim`, `--memory=1536m --cpus=2`, `schema_version=2`, `git 2.47.3`, `jj 0.48.0`):
+  - **Idle RSS**: `23 MiB` (`< 128 MiB` target) · **Peak RSS under mixed load**: `36 MiB` (`< 512 MiB` ceiling) · **Goroutines**: `13–17`.
+  - **E2E Regression**: 5/5 dual Golden Path + Lethal Trifecta rounds PASS; 45s concurrent load pulse (`7,535` HTTP/MCP requests + `79` Git pushes) with `0` errors and zero `SQLITE_BUSY`.
 
 ---
 
 ## Quick Start with Docker Compose
 
-Build and start the single-container control plane using [deploy/compose.yaml](deploy/compose.yaml) (exposes HTTP/Web/MCP on `:8080` and Git SSH on `:2222`, backed by named volume `verset_data:/var/lib/verset` under `1536m` RAM / `2.0` CPU limits):
+Build and start the single-container control plane using [deploy/compose.yaml](deploy/compose.yaml) (exposes HTTP/Web/MCP/Metrics on `:8080` and Git SSH on `:2222`, backed by named volume `verset_data:/var/lib/verset` under `1536m` RAM / `2.0` CPU limits):
 
 ```bash
 docker compose -f deploy/compose.yaml up -d --build
@@ -234,50 +250,39 @@ export VERSET_DATA_DIR="$PWD/.verset-data"
 
 ---
 
-## Initializing a Repo & Minting Tokens
+## CLI Reference
 
-> When running inside Docker Compose, prefix CLI invocations with `docker compose -f deploy/compose.yaml exec verset verset ...` (all subcommands share the `$VERSET_DATA_DIR` SQLite DB).
+> When running inside Docker Compose, prefix local DB/storage commands with `docker compose -f deploy/compose.yaml exec verset verset ...`. Developer API client commands (`stack`, `intent`, `verify`, `release`) talk to any Verset server over HTTP using `--api-url` (`$VERSET_API_URL`, default `http://127.0.0.1:8080`) and `--token` (`$VERSET_TOKEN`).
 
-### 1. Initialize a Repository (`verset repo init`)
+| Command | Subcommands | Scope | Purpose |
+| :--- | :--- | :--- | :--- |
+| `verset serve` | — | Local Server | Start HTTP/Web/REST/MCP/Metrics, Git Smart HTTP/SSH, mirror scheduler, and background blob GC |
+| `verset migrate` | — | Local DB | Apply embedded `goose` SQLite migrations (`schema_version=2`) and print schema version |
+| `verset repo` | `init` | Local DB/Disk | Initialize bare `repo.git` + non-colocated `jj/.jj` with optional upstream mirror flags |
+| `verset mirror` | `sync` | Local DB/Disk | Trigger on-demand upstream mirror fetch into `refs/mirrors/upstream/*` |
+| `verset token` | `mint`, `revoke` | Local DB | Mint or revoke scoped agent capability tokens (`vsc_*`) and human CLI PATs (`vsp_*`) |
+| `verset user` | `create`, `list`, `set-password`, `delete` | Local DB | Manage local human accounts and bcrypt passwords (`--password` / `--password-env`) |
+| `verset ssh-key` | `add`, `list`, `remove` | Local DB | Manage user SSH public keys (Ed25519/RSA/ECDSA; rejects `ssh-dss`) |
+| `verset gc` | `blobs` | Local Storage | Garbage-collect unreferenced SHA-256 blobs (`--grace-sec 3600`, `--dry-run`, `--json`) |
+| `verset mcp` | `stdio` | Local Agent | Serve the zero-trust MCP server over `stdio` (`--token` / `--token-env VERSET_MCP_TOKEN`) |
+| `verset stack` | `list`, `get`, `close`, `reopen`, `rebase`, `merge`, `select` | REST Client | Inspect and operate on `ChangeStack`s (including Best-of-N selection & explicit rebase) |
+| `verset intent` | `list`, `get`, `create`, `decide` | REST Client | Create `Intent`s and approve/revise/abandon HITL-1 plans |
+| `verset verify` | `trigger`, `get`, `attestation` | REST Client | Trigger verification runs, inspect bundles, and fetch or verify Ed25519 DSSE attestations |
+| `verset release` | `list`, `create`, `lock` | REST Client | List/create releases and lock immutable Ed25519-attested releases |
+| `verset version` | — | Local | Print Verset version, commit, Go version, and OS/arch |
 
-```bash
-verset repo init \
-  --owner alice \
-  --name demo \
-  --default-branch main \
-  --visibility private
-```
-
-Optional upstream mirror flags supported by `verset repo init`:
-- `--mirror-url <url>` (automatically enables mirroring)
-- `--mirror-interval-sec <seconds>` (polling interval; `0` uses server default or disables polling)
-- `--mirror-auth-kind <none|https_token_env|ssh_key_path>`
-- `--mirror-auth-ref <env_var_name_or_ssh_key_path>`
-- `--bootstrap=true|false` (default `true`; auto-creates missing owner user)
-- `--json` (emit structured JSON)
-
-Trigger an on-demand mirror sync from the CLI:
-
-```bash
-verset mirror sync --repo alice/demo
-```
-
-### 2. Mint a Human CLI / Web UI PAT (`vsp_*`)
+### Common Workflows
 
 ```bash
-verset token mint \
-  --kind human_cli_pat \
-  --operator alice \
-  --ttl 24h \
-  --json
-```
+# 1. Create a human admin with a Web UI password and register an SSH key
+verset user create --username alice --email alice@example.com --role admin --password-env VERSET_ADMIN_PW
+verset ssh-key add --user alice --title laptop --key-file ~/.ssh/id_ed25519.pub
 
-- Omit `--repo` for operator-wide PAT access across owned repositories, or pass `--repo alice/demo` to pin the PAT to one repository.
-- Paste the returned `plaintext_token` (`vsp_...`) into the Web UI TopBar or pass it to Git/REST clients.
+# 2. Initialize a repository (creates bare repo.git + non-colocated jj/.jj)
+verset repo init --owner alice --name demo --default-branch main --visibility private
 
-### 3. Mint a Scoped Agent Capability Token (`vsc_*`)
-
-```bash
+# 3. Mint a Human PAT (vsp_*) for Git/REST/CLI and a Scoped Agent Capability Token (vsc_*)
+verset token mint --kind human_cli_pat --operator alice --ttl 24h --json
 verset token mint \
   --kind agent_capability \
   --operator alice \
@@ -289,19 +294,23 @@ verset token mint \
   --max-tokens 200000 \
   --max-verification-runs 10 \
   --json
+
+# 4. Run developer API client subcommands
+export VERSET_API_URL=http://127.0.0.1:8080
+export VERSET_TOKEN="vsp_..."
+verset stack list --repo alice/demo
+verset verify attestation --repo alice/demo --bundle-id <bundle_uuidv7> --verify
+verset release create --repo alice/demo --tag v1.0.0 --name "v1.0.0"
+verset release lock --repo alice/demo --release-id <release_uuidv7>
+
+# 5. Reclaim unreferenced storage blobs (supports --dry-run and --json)
+verset gc blobs --grace-sec 3600 --dry-run --json
 ```
 
-Notes:
-- `--bootstrap` defaults to `true` (auto-creates missing operator, agent identity, or repository records).
-- `--scopes` defaults to `read:repo,write:changes` when omitted; `--write-globs` defaults to `**`.
-- `--deny-globs` always protects `.git/**`, `.jj/**`, `.verset/**`, `.forge/**`, `.github/workflows/**`, `.gitlab-ci.yml`, and `AGENTS.md` unless explicitly overridden, and tainted sessions add build manifests (`Makefile`, `Dockerfile`, `Taskfile.yml`, `**/AGENTS.md`).
-- For HITL-1 workflows, start agents with `read:repo,write:intent_plan,read:external_context`; approving a plan via REST/UI with `grant_token_unlock: true` unlocks `write:changes` and `approved_path_globs`.
-
-Revoke any token by its UUIDv7 ID:
-
-```bash
-verset token revoke --id <token_uuidv7> [--actor alice]
-```
+Notes on `verset token mint`:
+- `--bootstrap` defaults to `true` (auto-creates missing operator, agent identity, or repository records **including** on-disk `repo.git` + `jj/.jj` initialization).
+- `--deny-globs` always protects `.git/**`, `.jj/**`, `.verset/**`, `.forge/**`, `.github/workflows/**`, `.gitlab-ci.yml`, and `AGENTS.md` unless explicitly overridden; tainted sessions additionally lock build manifests (`Makefile`, `Dockerfile`, `Taskfile.yml`, `**/AGENTS.md`).
+- For HITL-1 workflows, start agents with `read:repo,write:intent_plan,read:external_context`; approving a plan via Web UI, REST, or `verset intent decide` with `grant_token_unlock: true` unlocks `write:changes` and `approved_path_globs`.
 
 ---
 
@@ -311,27 +320,23 @@ verset token revoke --id <token_uuidv7> [--actor alice]
 
 Repository URL format: `http://localhost:8080/<owner>/<repo>.git`
 
-Smart HTTP accepts either `Authorization: Bearer <vsp_...|vsc_...>` or HTTP Basic auth carrying a `vsp_` / `vsc_` token as password (or username):
+Smart HTTP accepts `Authorization: Bearer <vsp_...|vsc_...>` or HTTP Basic auth carrying a `vsp_` / `vsc_` token as password (or username), enforcing full repository RBAC (`private` / `internal` / `public`), quarantine secret scanning, and immutable release tag protection:
 
 ```bash
 export VSP_TOKEN="vsp_..."
 
 git -c "http.extraHeader=Authorization: Bearer ${VSP_TOKEN}" \
   clone http://localhost:8080/alice/demo.git
-```
 
-Push standard branches or open/update an **AGit-Flow Change Stack** without creating physical `refs/for/*` branches in bare Git storage:
-
-```bash
-# Standard branch push
+# Standard branch push -> automatically mapped to a ChangeStack
 git -c "http.extraHeader=Authorization: Bearer ${VSP_TOKEN}" \
-  push origin main
+  push origin feat/auth
 
-# AGit path syntax -> creates/updates ChangeStack + Change with jj_change_id
+# AGit-Flow path syntax -> virtualized ChangeStack without physical refs/for/* branches
 git -c "http.extraHeader=Authorization: Bearer ${VSP_TOKEN}" \
   push origin HEAD:refs/for/main/fix-auth-token -o title="Fix auth token"
 
-# AGit push-options syntax
+# AGit-Flow push-options syntax
 git -c "http.extraHeader=Authorization: Bearer ${VSP_TOKEN}" \
   push origin HEAD:refs/for/main -o topic=fix-auth-token -o title="Fix auth token" -o intent=<intent_uuidv7>
 ```
@@ -340,8 +345,8 @@ git -c "http.extraHeader=Authorization: Bearer ${VSP_TOKEN}" \
 
 Repository URL format: `ssh://git@localhost:2222/<owner>/<repo>.git`
 
-- The SSH server auto-generates and enforces `0600` permissions on `$VERSET_DATA_DIR/ssh_host_ed25519_key`.
-- Client public keys (`ssh-ed25519`, RSA, ECDSA; weak `ssh-dss` keys are rejected) are authenticated by SHA-256 key fingerprint against active `users.ssh_public_keys_json` records:
+- Auto-generates and enforces `0600` permissions on `$VERSET_DATA_DIR/ssh_host_ed25519_key`.
+- Authenticates client public keys (`ssh-ed25519`, RSA, ECDSA; weak `ssh-dss` rejected) by SHA-256 fingerprint against active `users.ssh_public_keys_json` records managed via `verset ssh-key` or Web UI / REST `/api/v1/me/ssh-keys`.
 
 ```bash
 git clone ssh://git@localhost:2222/alice/demo.git
@@ -352,13 +357,13 @@ git push origin HEAD:refs/for/main/ssh-topic -o title="SSH AGit change"
 
 ## Connecting MCP Clients
 
-Verset serves a dual-mode **Streamable HTTP** MCP endpoint at `http://localhost:8080/mcp`:
+Verset exposes a zero-trust MCP server over both **Streamable HTTP** (`http://localhost:8080/mcp`) and **local `stdio`** (`verset mcp stdio`):
 
-- **Authentication**: Requires `Authorization: Bearer vsc_<token>`. Human PATs (`vsp_...`) are strictly rejected with HTTP `403 FORBIDDEN_AGENT_ONLY`.
-- **Protocol Versions**: Supports `2026-07-28` (including stateless per-request tool/resource calls), `2025-11-25`, `2025-06-18`, and `2025-03-26` via the `MCP-Protocol-Version` header. JSON-RPC batch arrays (`[...]`) are rejected with `-32600` per `2025-06-18+` & `2026-07-28`.
-- **Origin Guard**: Requests carrying an `Origin` header are checked against `VERSET_BASE_URL` to mitigate DNS rebinding.
+- **Authentication**: Requires a scoped `vsc_<token>`. Human PATs (`vsp_...`) are strictly rejected (`403 FORBIDDEN_AGENT_ONLY` on HTTP; immediate refusal on `stdio`). Token revocation, taint state, and quotas are re-validated live on every RPC call.
+- **HTTP Protocol Versions**: Supports `2026-07-28` (stateless per-request calls — clients **must** send the `Mcp-Name` header on `tools/call`, `resources/read`, and `prompts/get`, returning `-32020` on mismatch), plus stateful `2025-11-25`, `2025-06-18`, and `2025-03-26` via `MCP-Protocol-Version`. JSON-RPC batch arrays (`[...]`) are rejected with `-32600`.
+- **Origin Guard**: HTTP requests carrying an `Origin` header are checked against `VERSET_BASE_URL` to mitigate DNS rebinding.
 
-Example MCP Streamable HTTP client configuration:
+### Streamable HTTP Client Config
 
 ```json
 {
@@ -375,34 +380,90 @@ Example MCP Streamable HTTP client configuration:
 }
 ```
 
-- **Resources (`7`)**:
-  - `verset://session/context`
-  - `verset://repo/{owner}/{repo}/agents-md{?subpath}`
-  - `verset://repo/{owner}/{repo}/repomap{?focus_paths,max_tokens,ref}`
-  - `verset://repo/{owner}/{repo}/intent/{intent_id}`
-  - `verset://repo/{owner}/{repo}/stack/{stack_id}`
-  - `verset://repo/{owner}/{repo}/change/{jj_change_id}/diff{?revision_id,max_tokens}`
-  - `verset://repo/{owner}/{repo}/external/{source_kind}/{external_id}` (reading untrusted external context transitions the session/token to `tainted`, locking downstream writes & external egress)
-- **Tools (`10`)**: `intent_get`, `intent_propose_plan`, `repo_map_get`, `code_search_lexical`, `change_stack_get`, `change_apply_patch`, `change_submit`, `agent_run_report`, `verification_trigger`, `verification_get`.
+### Local `stdio` Client Config
+
+```json
+{
+  "mcpServers": {
+    "verset-local": {
+      "command": "verset",
+      "args": ["mcp", "stdio", "--token-env", "VERSET_MCP_TOKEN"],
+      "env": {
+        "VERSET_DATA_DIR": "/var/lib/verset",
+        "VERSET_MCP_TOKEN": "vsc_..."
+      }
+    }
+  }
+}
+```
+
+### MCP Surface (`8` Resources · `14` Tools · `3` Prompts)
+
+- **Resources (`8`)**:
+  - `verset://session/context` (`session-context`, `application/json`)
+  - `verset://repo/{owner}/{repo}/agents-md{?subpath}` (`repo-agents-md`, `text/markdown`, enforces `read_deny_path_globs`)
+  - `verset://repo/{owner}/{repo}/repomap{?focus_paths,max_tokens,ref}` (`repo-map`, `application/json`, enforces `read_deny_path_globs`)
+  - `verset://repo/{owner}/{repo}/intent/{intent_id}` (`intent-detail`, `application/json`)
+  - `verset://repo/{owner}/{repo}/stack/{stack_id}` (`stack-detail`, `application/json`)
+  - `verset://repo/{owner}/{repo}/change/{jj_change_id}/diff{?revision_id,max_tokens}` (`change-diff`, `application/json`)
+  - `verset://repo/{owner}/{repo}/external/{source_kind}/{external_id}` (`external-context`, `application/json`; always `untrusted_external` and transitions token to `tainted`)
+  - `verset://repo/{owner}/{repo}/memory{?max_tokens,category}` (`repo-memory`, `text/markdown`)
+- **Tools (`14`)**:
+  - Read & Context (`7`): `intent_get`, `repo_map_get`, `code_search_lexical`, `change_stack_get`, `file_read`, `codeowners_get`, `repo_memory_get`
+  - Plan, Patch & Memory (`4`): `intent_propose_plan`, `change_apply_patch` (supports `insert_after` / `insert_before` and auto-marks outdated comments), `change_submit`, `repo_memory_put`
+  - Telemetry & Verification (`3`): `agent_run_report`, `verification_trigger` (enforces `max_cost_usd` & `max_concurrent_sandboxes` -> `-32018`), `verification_get`
+- **Prompts (`3`)**:
+  - `plan-intent` (`intent_id`) — HITL-1 planning protocol over `AGENTS.md`, RepoMap, and repo memory
+  - `review-stack` (`stack_id`) — Zero-trust evidence & diff review enforcing agent-cannot-approve rules
+  - `triage-verification` (`bundle_id`) — Structured diagnosis over test failures, SARIF diagnostics, flaky runs, and bounded log tails
+
+---
+
+## REST API, Observability & Events
+
+- **Full REST API v1 (`/api/v1/*`)**: Covers browser session auth (`/auth/login`, `/auth/logout`, `/auth/session`), users/passwords/SSH keys/PATs (`/users`, `/me/ssh-keys`, `/tokens/pat`), organizations/teams/repo collaborators (`/orgs`, `/teams`, `/collaborators`), repositories & upstream/bidirectional mirrors (`/repositories`, `/mirror`, `/mirror/sync`, `/mirror/push`), intents & HITL-1 plans, stacks/diffs/reviews/comments/suggested-changes/Best-of-N selection, OTLP traces & agent runs (`/otel/v1/traces`, `/agent-runs`), verifications & Ed25519 DSSE attestations (`/verifications`, `/verification-bundles/{bundle_id}/ingest`), code browser/blame/commits/branches/tags/compare/archive/codeowners/agents-md/search (`/tree`, `/blob`, `/blame`, `/commits`, `/branches`, `/tags`, `/compare`, `/archive/*`, `/codeowners`, `/agents-md`, `/search`), persistent repo memory (`/memory`), immutable releases & assets (`/releases`), outbound webhooks & deliveries (`/webhooks`), notifications (`/notifications`), real-time SSE (`/events/stream`), and repo/global audit export (`/audit-events?since=&until=&format=csv|json`).
+- **Persistent Idempotency**: `POST` mutations honor the `Idempotency-Key` header backed by SQLite (`idempotency_records`, 24h TTL) + in-memory cache, returning `409 IDEMPOTENCY_CONFLICT` on request body hash mismatch across server restarts.
+- **OpenAPI 3.1 Spec**: Served live at `GET /api/v1/openapi.json`.
+- **Prometheus Metrics**: Pure-Go `sync/atomic` exposition v0.0.4 served at `GET /metrics` and `GET /api/v1/metrics` (`verset_http_requests_total`, `verset_http_request_duration_seconds_{sum,count}`, `verset_sse_active_connections`, `verset_sse_connections_total`, `go_goroutines`, `go_memstats_*`, `go_gc_cycles_total`, and control-plane gauges `verset_repositories_total`, `verset_stacks_total`, `verset_stacks_open_total`, `verset_verifications_total`, `verset_audit_events_total`).
+- **Real-Time SSE & Outbound Webhooks**: 17 repository domain event types (`intent.plan_*`, `stack.*`, `review.submitted`, `comment.*`, `verification.completed`, `taint.triggered`, `release.published`) plus per-user `notification.created` SSE fan-out. Outbound repository webhooks sign `<unix_ts>.<raw_body>` with HMAC-SHA256 (`X-Verset-Signature-256: sha256=<hex>`, `X-Verset-Event`, `X-Verset-Delivery`, `X-Verset-Timestamp` RFC3339, `X-Verset-Timestamp-Unix`) with SSRF protection and up to 3 retry attempts.
 
 ---
 
 ## Configuration & Systemd
 
-In v0.1, runtime configuration is loaded from the 12 canonical `VERSET_*` environment variables (`internal/config`):
+Runtime configuration is loaded from **23 canonical `VERSET_*` server environment variables** (`internal/config/config.go` + optional loopback-only `VERSET_PPROF_ADDR` in `cmd/verset/server.go`):
 
 - Annotated environment file template: [deploy/verset.env.example](deploy/verset.env.example)
-- Structured YAML reference (mapping each key to its `VERSET_*` variable & default): [deploy/verset.example.yaml](deploy/verset.example.yaml)
+- Structured YAML reference: [deploy/verset.example.yaml](deploy/verset.example.yaml)
 - Hardened bare-metal systemd service unit: [deploy/systemd/verset.service](deploy/systemd/verset.service)
 
-Key defaults:
-- `VERSET_DATA_DIR=/var/lib/verset`
-- `VERSET_HTTP_ADDR=:8080`, `VERSET_SSH_ADDR=:2222`, `VERSET_BASE_URL=http://localhost:8080`
-- `VERSET_JJ_BIN=jj` (`>= 0.48.0`), `VERSET_GIT_BIN=git` (`>= 2.42.0`)
-- `VERSET_SQLITE_BUSY_TIMEOUT_MS=5000`, `VERSET_REPOMAP_MAX_TOKENS=1500` (`[256, 2048]`)
-- `VERSET_VERIFY_RUNNER=external_webhook` (`rootless_container | dagger | external_webhook`), `VERSET_VERIFY_EGRESS_POLICY=deny_all`
-- `VERSET_MIRROR_DEFAULT_INTERVAL=15m`, `VERSET_LOG_LEVEL=info`
-- Optional `VERSET_PPROF_ADDR` (default empty = disabled; `cmd/verset` restricts enabled listeners strictly to loopback hosts such as `127.0.0.1:6060` or `[::1]:6060`)
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `VERSET_DATA_DIR` | `/var/lib/verset` | Root directory for `db/`, `repos/`, `blobs/sha256/`, `keys/`, `tmp/`, and `backups/` |
+| `VERSET_HTTP_ADDR` | `:8080` | HTTP listen address (Web UI, `/api/v1/*`, `/mcp`, `/metrics`, Git Smart HTTP) |
+| `VERSET_SSH_ADDR` | `:2222` | Git SSH server listen address |
+| `VERSET_BASE_URL` | `http://localhost:8080` | Public base URL for HITL links, verification callbacks, and Origin anti-rebinding checks |
+| `VERSET_JJ_BIN` | `jj` | Jujutsu executable name or path (`>= 0.48.0`) |
+| `VERSET_GIT_BIN` | `git` | Git executable name or path (`>= 2.42.0`) |
+| `VERSET_SQLITE_BUSY_TIMEOUT_MS` | `5000` | SQLite WAL `busy_timeout` in milliseconds (`>= 100`) |
+| `VERSET_REPOMAP_MAX_TOKENS` | `1500` | Default RepoMap token budget (`[256, 2048]`) |
+| `VERSET_VERIFY_RUNNER` | `external_webhook` | Default verification adapter (`rootless_container \| dagger \| external_webhook`) |
+| `VERSET_VERIFY_EGRESS_POLICY` | `deny_all` | Default sandbox egress policy (`deny_all \| allowlist`) |
+| `VERSET_VERIFY_EGRESS_ALLOWLIST` | *(empty)* | Comma-separated host/port allowlist when `VERSET_VERIFY_EGRESS_POLICY=allowlist` |
+| `VERSET_VERIFY_WEBHOOK_URL` | *(empty)* | External verification runner webhook URL (`http://` or `https://`) |
+| `VERSET_VERIFY_WEBHOOK_SECRET` | *(empty)* | Shared HMAC-SHA256 signing secret for external verification webhooks & callbacks |
+| `VERSET_MIRROR_DEFAULT_INTERVAL` | `15m` | Default upstream mirror poll interval (`0` disables background polling) |
+| `VERSET_MIRROR_PUSH_ENABLED` | `false` | Opt-in gate for bidirectional mirror writeback (`PushTrunk` / upstream PR sync) |
+| `VERSET_SECRET_SCAN_ENABLED` | `true` | Global default for quarantine push secret scanning (`true \| false`) |
+| `VERSET_SESSION_SECRET` | *(ephemeral)* | Browser cookie/session signing secret (random secret generated at boot if unset) |
+| `VERSET_SESSION_TTL_SEC` | `86400` | Browser session lifetime in seconds (`> 0`; default 24h) |
+| `VERSET_ATTESTATION_KEY_PATH` | `$VERSET_DATA_DIR/keys/attestation_ed25519.pem` | Ed25519 PKCS8 PEM key path for `in-toto` DSSE v1 attestations (auto-created `0600` if absent) |
+| `VERSET_BLOB_GC_INTERVAL_SEC` | `3600` | Background unreferenced blob GC interval in seconds (`0` disables periodic GC) |
+| `VERSET_BLOB_GC_GRACE_SEC` | `3600` | Minimum blob age in seconds before GC deletion (`>= 0`) |
+| `VERSET_LOG_LEVEL` | `info` | Structured JSON log level (`debug \| info \| warn \| error`) |
+| `VERSET_PPROF_ADDR` | *(disabled)* | Optional loopback-only `pprof` listener (`127.0.0.1:6060` or `[::1]:6060`; non-loopback rejected) |
+
+> Client CLI commands additionally recognize `VERSET_API_URL` (default `http://127.0.0.1:8080`), `VERSET_TOKEN` (`vsp_*` / `vsc_*`), and `VERSET_MCP_TOKEN` (`vsc_*` for `verset mcp stdio`).
 
 To deploy via systemd on Linux:
 
@@ -426,12 +487,22 @@ sudo systemctl enable --now verset
   ```bash
   ./scripts/license-audit.sh
   ```
-- **Containerized Black-Box E2E Suite**: Run multi-round end-to-end verification (health/UI/RSS baseline, Golden Path 1 Git+Mirror+AGit+Merge, Golden Path 2 MCP+HITL-1+VerificationBundle+Taint Isolation, concurrent load, and goroutine leak checks) against a `--memory=1536m --cpus=2` constrained container (defaults: `VERSET_IMAGE=verset:v0.1-rc`, `E2E_ROUNDS=5`, `E2E_LOAD_SEC=45`, `KEEP_CONTAINER=0`, optional `HOST_PORT`/`SSH_PORT`):
+- **Containerized Black-Box E2E Suite**: Run multi-round end-to-end verification (health/UI/RSS baseline, Golden Path 1 Git+Mirror+AGit+Merge, Golden Path 2 MCP+HITL-1+VerificationBundle+Taint Isolation, concurrent load, and goroutine leak checks) against a `--memory=1536m --cpus=2` constrained container:
   ```bash
   ./scripts/e2e-container.sh
   # Example: extended 2-hour load run against a custom tag
   # VERSET_IMAGE=verset:v0.1-rc E2E_ROUNDS=5 E2E_LOAD_SEC=7200 ./scripts/e2e-container.sh
   ```
+
+---
+
+## Roadmap (Remaining Phase 2 / 3 Work)
+
+Verset's single-node platform (schema v2, RBAC, sessions, code browser, immutable DSSE releases, SSRF-hardened `allowlist_proxy`, SARIF/Cobertura, MCP HTTP/stdio with 8 resources / 14 tools / 3 prompts, SSE/webhooks/notifications, Prometheus `/metrics`, OpenAPI, and 6-tab Web UI) is implemented and verified. Larger multi-node and hardware-isolation items intentionally remain for Phase 2 / Phase 3:
+
+- **Hardware-Virtualized Sandboxes**: Bare-metal KVM **Firecracker MicroVMs** (`SnapshotCapableProvider` interface is already defined in `internal/verify`) and Kubernetes **Kata Containers**.
+- **Scale-Out Storage & Database**: **PostgreSQL** HA backend (schema already avoids SQLite-only dialect lock-in) and **S3 / MinIO** object storage for blobs and release assets.
+- **Enterprise Identity & Large-Repo Extensions**: **SSO / OIDC / SAML / SCIM** federation, **Git LFS** / block-level large asset storage, distributed **SCIP** + **Zoekt** indexing, speculative multi-lane merge queues, Difftastic AST structural diff, and **A2A v1.0** cross-instance agent federation.
 
 ---
 
@@ -448,12 +519,12 @@ Contributions are welcome! Before opening a pull request, please review:
 
 ## Documentation
 
-- [Initial Product & Technical Blueprint](docs/initial-proposal.md)
-- [00. Phase 1 (v0.1) ADR & Canonical Scope](docs/design/00-adr-and-v0.1-scope.md)
-- [01. Database Schema, State Machines & Storage Layout](docs/design/01-database-schema.md)
-- [02. VCS Gateway & Jujutsu (`jj`) Concurrency Engine](docs/design/02-vcs-and-jj-engine.md)
-- [03. MCP Protocol, REST API, Zero-Trust Policy & Verification Contracts](docs/design/03-mcp-and-api-contracts.md)
-- [04. Repository Structure, Tech Stack & Development Plan](docs/design/04-repo-structure-and-dev-plan.md)
+- [Initial Product & Technical Blueprint](docs/initial-proposal.md) *(historical baseline)*
+- [00. ADR, Canonical Contract & Implementation Scope](docs/design/00-adr-and-v0.1-scope.md)
+- [01. Database Schema (v2 / 28 Tables), State Machines & Storage Layout](docs/design/01-database-schema.md)
+- [02. VCS Gateway, Jujutsu (`jj`) Concurrency Engine & Mirror Bridge](docs/design/02-vcs-and-jj-engine.md)
+- [03. MCP Protocol, REST API, Zero-Trust Policy, Events & Verification Contracts](docs/design/03-mcp-and-api-contracts.md)
+- [04. Repository Structure, Tech Stack, Configuration & Delivery Plan](docs/design/04-repo-structure-and-dev-plan.md)
 
 ## License
 

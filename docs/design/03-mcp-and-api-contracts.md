@@ -31,13 +31,14 @@
 | **Agent Trace RFC** | `agent-trace.dev` v0.1.0 RFC（JSON Schema draft 2020-12） | 开放规范 | 标准化文件与行级范围（`start_line`/`end_line`/`content_hash`）关联至 `conversations` 与 `contributor`（`human`/`ai`/`mixed`/`unknown`）。 |
 | **RepoMap 语法解析引擎** | Go 标准库 `go/parser` + `go/ast` + 纯 Go `SymbolExtractor` | BSD-3-Clause（标准库）/ Apache-2.0（自研） | **纯 Go 无 CGO、零新增三方传染风险（ADR-003/ADR-004）**。经 M3 Wave 1 实测淘汰 `malivvan/tree-sitter@v0.0.1`（`ts.wasm` 仅编译 C/C++ 且缺 Go/TS/Python/Rust，伴随 nil panic 与 WASM 内存泄漏），并维持拒绝默认含 GPL-3.0/MPL-2.0 语法的 `gotreesitter`；保留 DB `context_snapshots.index_kind='tree_sitter_repomap'` 兼容后续演进。 |
 | **Dagger** | `dagger` CLI（`v0.21.12`）/ `dagger.io/dagger` | Apache-2.0 | v0.1 控制面通过受控 CLI 子进程调用 `dagger` 与 BuildKit 内容寻址缓存，避免把重型客户端强绑入 <512 MB 控制面基础镜像；Phase 2 可选扩展 SDK Worker。 |
-| **in-toto / UUIDv7** | `github.com/in-toto/in-toto-golang` / Go 1.26+ (`github.com/google/uuid` `v1.6.0`) | Apache-2.0 / BSD-3-Clause | `in-toto` 在 v0.1 仅预留 Bundle 结构挂载点，Phase 2 签发 DSSE/SLSA 证明；本地基线 `go1.26.0` 通过 `google/uuid` 提供 RFC 9562 `uuid.NewV7()`（兼容未来升级 Go 1.27+ 原生 `"uuid"`）。 |
+| **in-toto DSSE / UUIDv7** | Go 标准库 `crypto/ed25519` 自研 DSSE v1 签章器 + `github.com/google/uuid` (`v1.6.0`) | BSD-3-Clause / Apache-2.0 | `internal/verify/attestation.go` 原生签发与验证 Ed25519 **`in-toto` DSSE v1**（`application/vnd.in-toto+json`、SLSA Provenance v1 与 Verset Release v1 谓词），无需新增外部加密依赖；`google/uuid` 提供 RFC 9562 `uuid.NewV7()`。 |
 
 ### 0.3 规范实体、枚举与主键约定（Shared Canonical Contract）
 
 - **主键与时间**：所有平台实体主键统一为 **UUIDv7 字符串**（`TEXT PRIMARY KEY`）；`jj_change_id` 为 Jujutsu 原生 Change ID（`TEXT`）；所有时间戳均为 **ISO-8601 UTC RFC3339** 字符串（例如 `2026-12-12T19:44:50Z`）。
-- **14 张规范数据表**：
-  `users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events`
+- **Schema v2（28 张规范数据表）**：
+  - `00001` 核心 14 张表：`users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events`
+  - `00002` 扩展 14 张表：`user_sessions`, `organizations`, `organization_members`, `teams`, `team_members`, `repository_collaborators`, `repository_teams`, `releases`, `release_assets`, `outbound_webhooks`, `webhook_deliveries`, `notifications`, `idempotency_records`, `repo_memory_entries`
 - **规范枚举值（严禁擅自增删或改名）**：
   - `intents.status`: `draft | plan_pending | plan_approved | in_progress | completed | abandoned`
   - `change_stacks.status`: `open | merging | merged | closed`
@@ -47,11 +48,11 @@
   - `verification_bundles.runner_kind`: `rootless_container | dagger | external_webhook`
 - **规范端点与鉴权头**：
   - Git Smart HTTP：`/{owner}/{repo}.git/...`
-  - REST API：`/api/v1/...`
-  - MCP Server：`/mcp`（Streamable HTTP）
+  - REST API & Observability：`/api/v1/...`、`/metrics`、`/api/v1/openapi.json`
+  - MCP Server：`/mcp`（Streamable HTTP）及 `verset mcp stdio`（本地标准输入输出）
   - Agent 鉴权请求头：`Authorization: Bearer vsc_<token>`（Scoped Capability Token，绑定 `operator_id × agent_identity_id × repo_id` 及可选 `intent_id`）
-- **Phase 1 (v0.1) Explicit Non-Goals 防渗漏边界**：
-  - 本文档**不设计** Best-of-N 多候选并排前端比选接口（仅在 `change_stacks` 响应中透传预留的 `is_selected` / `rank` 字段）、**不设计** Difftastic AST 结构化语义 Diff 端点（v0.1 diff 接口仅返回 Unified Line Diff + 语法文件元信息）、**不设计** SCIP/Zoekt 集群 RPC、**不设计** A2A v1.0 跨实例代理联邦调度（Phase 2）、**不实现** Firecracker 集群调度器（仅在 `internal/verify` 预留 `SnapshotCapableProvider` 接口契约）。
+- **仍属 Phase 2 / 3 的边界**：
+  - **不实现** Difftastic AST 结构化语义 Diff 端点（当前提供 Unified/Split Diff + Structural Outline + Agent Trace 行归属 + SARIF 行级诊断）、**不实现** SCIP/Zoekt 分布式集群 RPC、**不实现** A2A v1.0 跨实例代理联邦调度、**不实现** Firecracker/Kata 集群调度器（`internal/verify` 保留 `SnapshotCapableProvider` 接口契约）。
 
 ---
 
@@ -80,12 +81,14 @@ flowchart TD
 | 维度 | `2025-03-26` / `2025-06-18` / `2025-11-25` 兼容模式 | `2026-07-28` 无状态核心模式 |
 | :--- | :--- | :--- |
 | **HTTP 端点与方法** | `POST /mcp`（JSON-RPC 请求）、`GET /mcp`（可选服务端推送 SSE 流）、`DELETE /mcp`（显式销毁会话） | `POST /mcp`（自包含单次 JSON-RPC 请求；无持久会话 `GET/DELETE` 依赖） |
-| **HTTP 请求头** | `Authorization: Bearer vsc_<token>`<br>`Accept: application/json, text/event-stream`<br>`Content-Type: application/json`<br>`MCP-Protocol-Version: 2025-11-25`（或 `2025-06-18` / `2025-03-26`）<br>`Mcp-Session-Id: <uuidv7>`（`initialize` 后必带） | `Authorization: Bearer vsc_<token>`<br>`Accept: application/json, text/event-stream`<br>`Content-Type: application/json`<br>`MCP-Protocol-Version: 2026-07-28`<br>可选路由镜像头：`Mcp-Method`、`Mcp-Name` |
+| **HTTP 请求头** | `Authorization: Bearer vsc_<token>`<br>`Accept: application/json, text/event-stream`<br>`Content-Type: application/json`<br>`MCP-Protocol-Version: 2025-11-25`（或 `2025-06-18` / `2025-03-26`）<br>`Mcp-Session-Id: <uuidv7>`（`initialize` 后必带） | `Authorization: Bearer vsc_<token>`<br>`Accept: application/json, text/event-stream`<br>`Content-Type: application/json`<br>`MCP-Protocol-Version: 2026-07-28`<br>**强制路由头**：调用 `tools/call`、`resources/read`、`prompts/get` 时**必须携带 `Mcp-Name`**（缺失或失配返回 HTTP `400` + JSON-RPC `-32020 HeaderMismatchError`）；可选 `Mcp-Method` |
 | **握手与会话** | 必须先执行 `initialize` -> 服务端返回 `Mcp-Session-Id` 头 -> 客户端发 `notifications/initialized` | 无需 `initialize` 握手与 `Mcp-Session-Id`；版本与能力声明随每次请求的 `_meta` 与头信息自描述 |
 | **JSON-RPC 批处理** | 自 `2025-06-18` 起**禁止** JSON-RPC Batch 数组请求（返回 `-32600 Invalid Request`） | 禁止 Batch 数组请求 |
 | **响应格式** | 短耗时直接返回 `application/json`；长耗时/流式进度（如 `verification_trigger` 实时状态）切换为请求级 `text/event-stream` | 同左；通过 `StreamableHTTPOptions.StreamKeepAlive = 25 * time.Second` 防止反代超时断流 |
 | **官方 Go SDK 接入** | `mcp.NewStreamableHTTPHandler(serverFactory, &mcp.StreamableHTTPOptions{Stateless: false, StreamKeepAlive: 25 * time.Second, PropagateRequestCancellation: true})` | `mcp.NewStreamableHTTPHandler(serverFactory, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: false, StreamKeepAlive: 25 * time.Second, PropagateRequestCancellation: true})` |
 | **安全防线（强制）** | 启用 `CrossOriginProtection` / 严格校验 `Origin`（防止本地监听时的 DNS Rebinding）；禁止把敏感信息写入 `Mcp-Session-Id`；**安全状态（污点与预算）持久化于 `capability_tokens` 表，不依赖内存会话** | 即使请求无会话、落在不同重启实例上，策略引擎仍直接从 SQLite `capability_tokens` 实时加载 `tainted` 与预算计数 |
+
+> **本地 `stdio` 传输模式（`verset mcp stdio` / `internal/mcp/stdio.go`）**：除 Streamable HTTP `/mcp` 外，Verset 支持通过 `verset mcp stdio [--token <vsc_...> | --token-env VERSET_MCP_TOKEN]` 直接在标准输入/输出上运行完整 MCP Server（`sdkmcp.StdioTransport`）。启动时即拒绝空 Token 与人类 `vsp_` PAT，并在**每次入站 RPC 调用时重新从 SQLite 加载最新吊销状态、污点状态与成本/沙箱配额**，保证与 HTTP 通道 100% 同等零信任隔离。
 
 > **关键设计决定**：为防止客户通过“放弃 `Mcp-Session-Id` 重新 `initialize`”或“切换为 `2026-07-28` 无状态模式”来清洗污点状态（Taint Laundering），**所有会话污点（`capability_tokens.taint_state`）与剩余调用预算均绑定在数据库持久化的 `capability_tokens.id`（即持有者 Token 本身）及关联 `intents.is_tainted` / `agent_runs.id` 上**，而非绑在易失的 HTTP `Mcp-Session-Id` 上。
 
@@ -140,19 +143,20 @@ type TokenClaims struct {
 
 ---
 
-### 1.3 MCP Resources 规范（RFC 6570 URI Templates）
+### 1.3 MCP Resources 规范（8 个资源，RFC 6570 URI Templates）
 
-所有资源均通过 `mcp.Server.AddResourceTemplate`（基于 `uritemplate/v3`）注册，且任何带 `{owner}/{repo}` 变量的 URI 在执行前**必须校验其解析后的 `repo_id == claims.repo_id`**。
+所有资源均通过 `mcp.Server.AddResource` / `AddResourceTemplate`（基于 `uritemplate/v3`）注册；任何带 `{owner}/{repo}` 变量的 URI 在执行前**必须校验其解析后的 `repo_id == claims.repo_id`**，且所有文件读取、RepoMap 与 `AGENTS.md` 均在读取 Blob **之前**强制应用 `repo.Policy().ReadDenyPathGlobs` 过滤。
 
-| 资源名称 | RFC 6570 URI Template | MIME Type | 信任分级 (`trust_tier`) | Token 预算与截断策略 |
-| :--- | :--- | :--- | :--- | :--- |
-| **`session-context`** | `verset://session/context` | `application/json` | `trusted_local` | 固定 < 512 tokens；返回当前 Token 身份三元组、绑定仓、Intent、权限 Globs、预算余额与污点状态。 |
-| **`repo-agents-md`** | `verset://repo/{owner}/{repo}/agents-md{?subpath}` | `text/markdown` | `trusted_local`（若来自未审核外部镜像分支则降级为 `untrusted_external`） | 默认上限 `4,096` tokens；支持 `subpath` 读取 Monorepo 子目录就近 `AGENTS.md` 覆盖文件。 |
-| **`repo-map`** | `verset://repo/{owner}/{repo}/repomap{?focus_paths,max_tokens,ref}` | `application/json` | `trusted_local` | **默认 `1,500` tokens（对齐 `VERSET_REPOMAP_MAX_TOKENS`），硬上限 `2,048` tokens**；由 Pure-Go `SymbolExtractor` + Personalized PageRank 压缩生成。 |
-| **`intent-detail`** | `verset://repo/{owner}/{repo}/intent/{intent_id}` | `application/json` | 取决于创建来源（本地人工创建为 `trusted_local`；外部 Issue 同步且未人工核验为 `untrusted_external`） | 上限 `4,096` tokens；包含目标描述、验收标准、HITL-1 审批计划快照与允许 `path_globs`。 |
-| **`stack-detail`** | `verset://repo/{owner}/{repo}/stack/{stack_id}` | `application/json` | `trusted_local` | 上限 `4,096` tokens；包含 `ChangeStack` 有序节点、`jj_change_id`、父子关系、`conflict_state`、`review_state` 与最近 `VerificationBundle` 摘要。 |
-| **`change-diff`** | `verset://repo/{owner}/{repo}/change/{jj_change_id}/diff{?revision_id,max_tokens}` | `application/json` | `trusted_local`（外部未审 Fork 为 `untrusted_external`） | 默认 `4,096` tokens；超出时按文件变更行数摘要折叠并返回 `truncated: true` 与分文件拉取提示。 |
-| **`external-context`** | `verset://repo/{owner}/{repo}/external/{source_kind}/{external_id}` | `application/json` | **`untrusted_external`（强制触发污点！）** | 上限 `3,072` tokens；用于受控读取上游镜像 PR 描述、评论或外部 Issue 原文。**一旦读取成功，立即将当前 `capability_tokens.taint_state` 置为 `'tainted'` 并写 `audit_events`。** |
+| 序号 | 资源名称 | RFC 6570 URI Template | MIME Type | 信任分级 (`trust_tier`) | Token 预算与安全策略 |
+| :---: | :--- | :--- | :--- | :--- | :--- |
+| 1 | **`session-context`** | `verset://session/context` | `application/json` | `trusted_local` | 固定 < 512 tokens；返回当前 Token 身份三元组、绑定仓、Intent、权限 Globs、预算余额与实时污点状态。 |
+| 2 | **`repo-agents-md`** | `verset://repo/{owner}/{repo}/agents-md{?subpath}` | `text/markdown` | `trusted_local`（若来自未审核外部镜像分支则降级为 `untrusted_external`） | 默认上限 `4,096` tokens；支持 `subpath` 读取 Monorepo 子目录 `AGENTS.md`，强制校验 `read_deny_path_globs`。 |
+| 3 | **`repo-map`** | `verset://repo/{owner}/{repo}/repomap{?focus_paths,max_tokens,ref}` | `application/json` | `trusted_local` | **默认 `1,500` tokens（`[256, 2048]`）**；由 Pure-Go `SymbolExtractor` + Personalized PageRank 压缩生成，提取前剔除 `read_deny_path_globs`。 |
+| 4 | **`intent-detail`** | `verset://repo/{owner}/{repo}/intent/{intent_id}` | `application/json` | 本地人工创建为 `trusted_local`；外部 Issue 同步为 `untrusted_external` | 上限 `4,096` tokens；包含目标描述、验收标准、HITL-1 审批计划快照与允许 `path_globs`。 |
+| 5 | **`stack-detail`** | `verset://repo/{owner}/{repo}/stack/{stack_id}` | `application/json` | `trusted_local` | 上限 `4,096` tokens；包含 `ChangeStack` 有序节点、`jj_change_id`、父子关系、`conflict_state`、`review_state` 与最近 `VerificationBundle` 摘要。 |
+| 6 | **`change-diff`** | `verset://repo/{owner}/{repo}/change/{jj_change_id}/diff{?revision_id,max_tokens}` | `application/json` | `trusted_local`（外部未审 Fork 为 `untrusted_external`） | 默认 `4,096` tokens；超出时按文件变更行数摘要折叠并返回 `truncated: true`。 |
+| 7 | **`external-context`** | `verset://repo/{owner}/{repo}/external/{source_kind}/{external_id}` | `application/json` | **`untrusted_external`（强制触发污点！）** | 上限 `3,072` tokens；支持本地 SQLite 同步记录与经 SSRF/域名白名单加固的外部拉取器（`NewDefaultExternalContextProviderWithFetch`），**读取瞬间永久将当前 Token 置为 `tainted`**。 |
+| 8 | **`repo-memory`** | `verset://repo/{owner}/{repo}/memory{?max_tokens,category}` | `text/markdown` | `trusted_local` | 返回受 Token 预算约束的持久化仓库知识摘要（来源于 `repo_memory_entries`，可按 `category` 过滤）。 |
 
 > **v0.1 资源标注约定**：所有返回内容在 MCP `ResourceContents._meta` 中附带：
 > ```json
@@ -181,24 +185,36 @@ type TokenClaims struct {
 
 ---
 
-### 1.5 MCP Tools 完整契约（v0.1 核心工具集）
+### 1.5 MCP Tools（14 个）与 Prompts（3 个）完整契约
 
-所有 Tool 均使用 `mcp.AddTool` 注册，提供规范 JSON Schema 入参/出参、`mcp.ToolAnnotations`（`ReadOnlyHint`、`DestructiveHint`、`IdempotentHint`、`OpenWorldHint`），并在输出中同时满足 MCP `2025-06-18+` 的 `structuredContent` 与向后兼容 `content[0].text` JSON 文本回退。
+所有 Tool 均使用 `mcp.AddTool` 注册，提供规范 JSON Schema 入参/出参、`mcp.ToolAnnotations`（`ReadOnlyHint`、`DestructiveHint`、`IdempotentHint`、`OpenWorldHint`），并在输出中同时满足 MCP `2025-06-18+` 的 `structuredContent` 与向后兼容 `content[0].text` JSON 文本回退。运行时在 `change_apply_patch`、`change_submit` 与 `verification_trigger` 执行前统一校验 `max_cost_usd` 与 `max_concurrent_sandboxes` 配额（超限返回 JSON-RPC **`-32018 CodeQuotaExceeded`**）。
 
-#### 工具总览与权限/安全属性表
+#### 工具总览与权限/安全属性表（14 个 Tools）
 
-| Tool 名称 | 必需 Scope | `ReadOnlyHint` | `DestructiveHint` | `IdempotentHint` | `OpenWorldHint` | HITL / 污点门控 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| `intent_get` | `read:repo` | `true` | `false` | `true` | `false` | 若读取来自未核验外部源的 Intent 正文，触发 `tainted=true` |
-| `intent_propose_plan` | `write:intent_plan` | `false` | `false` | `false` | `false` | 写入计划并进入 `plan_pending`，等待 HITL-1 审批 |
-| `repo_map_get` | `read:repo` | `true` | `false` | `true` | `false` | 受 `repo_id` 隔离，Token 上限 `1k–2k` |
-| `code_search_lexical` | `read:repo` | `true` | `false` | `true` | `false` | RE2 防 ReDoS，Token 上限 `2k–4k` |
-| `change_stack_get` | `read:repo` | `true` | `false` | `true` | `false` | 受 `repo_id` 隔离 |
-| `change_apply_patch` | `write:changes` | `false` | `false` | `false` | `false` | 校验 `intent.status`、`path_globs`、单次补丁体积及污点策略；持仓库级写锁 |
-| `change_submit` | `write:changes` | `false` | `false` | `true` | `false` | 仅可流转至待审状态，**严禁自审批准** |
-| `agent_run_report` | `write:telemetry` | `false` | `false` | `true` | `false` | 校验 `max_token_budget` 并校验行归属合法性 |
-| `verification_trigger` | `exec:verify` | `false` | `false` | `false` | `false` | 校验次数配额、Debounce 窗口；污点会话禁 `external_webhook` 与非无网策略 |
-| `verification_get` | `read:repo` | `true` | `false` | `true` | `false` | 返回结构化结果与 Blob 日志切片（Token 预算内） |
+| # | Tool 名称 | 必需 Scope | `ReadOnlyHint` | `DestructiveHint` | `IdempotentHint` | `OpenWorldHint` | HITL / 污点 / 配额门控 |
+| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| 1 | `intent_get` | `read:repo` | `true` | `false` | `true` | `false` | 读取未核验外部源 Intent 触发 `tainted` |
+| 2 | `intent_propose_plan` | `write:intent_plan` | `false` | `false` | `false` | `false` | 写入结构化计划并进入 `plan_pending` 等待 HITL-1 |
+| 3 | `repo_map_get` | `read:repo` | `true` | `false` | `true` | `false` | 单仓隔离 + `read_deny_path_globs` 预过滤 + `256–2048` tokens |
+| 4 | `code_search_lexical` | `read:repo` | `true` | `false` | `true` | `false` | RE2 防 ReDoS + `read_deny_path_globs` 预过滤 + `2k–4k` tokens |
+| 5 | `change_stack_get` | `read:repo` | `true` | `false` | `true` | `false` | 单仓隔离，返回 `needs_rebase`、`behind_trunk_count`、`is_selected`、`rank` |
+| 6 | `change_apply_patch` | `write:changes` | `false` | `false` | `false` | `false` | 校验 Plan Gate、`path_globs`、`max_cost_usd`（`-32018`）与污点策略；支持 `insert_after`/`insert_before` 栈中插层并自动标记受影响评论为 `outdated` |
+| 7 | `change_submit` | `write:changes` | `false` | `false` | `true` | `false` | 校验 `max_cost_usd` / 并发沙箱配额；仅流转待审，**严禁自审批准** |
+| 8 | `agent_run_report` | `write:telemetry` | `false` | `false` | `true` | `false` | 校验 `max_token_budget` 与行级归属，超 16 KB 自动落 Blob |
+| 9 | `verification_trigger` | `exec:verify` | `false` | `false` | `false` | `false` | 透传 `defaultVerifyRunner` 与 `TriggeredByTokenID`；校验 `max_cost_usd` / `max_concurrent_sandboxes`（`-32018`）与 Debounce；污点会话禁 `external_webhook` |
+| 10 | `verification_get` | `read:repo` | `true` | `false` | `true` | `false` | 返回 `VerificationBundle`（含 SARIF `diagnostics`、Cobertura `coverage_report`、DSSE 字段与日志切片） |
+| 11 | `file_read` | `read:repo` | `true` | `false` | `true` | `false` | 只读拉取指定 `ref` 文件（支持 `max_bytes`）；严格执行路径穿越防护、`read_deny_path_globs` 拦截及不可信外部 Ref 污点传播 |
+| 12 | `codeowners_get` | `read:repo` | `true` | `false` | `true` | `false` | 解析 `.github/CODEOWNERS` / `CODEOWNERS` / `docs/CODEOWNERS` 并返回目标路径的所需审批人列表 |
+| 13 | `repo_memory_get` | `read:repo` | `true` | `false` | `true` | `false` | 按 `key` 或 `category` 读取仓库级持久化知识条目（`repo_memory_entries`） |
+| 14 | `repo_memory_put` | `write:changes` | `false` | `false` | `true` | `false` | 新增/更新仓库级持久化知识条目；`quarantined` 令牌强制拒绝（`-32004`） |
+
+#### MCP Prompts（3 个内置提示词模板，`internal/mcp/prompts.go`）
+
+| Prompt 名称 | 必需参数 | 功能与安全策略 |
+| :--- | :--- | :--- |
+| **`plan-intent`** | `intent_id` (UUIDv7) | 引导 Agent 结合 `AGENTS.md`、RepoMap 与 Repo Memory 输出受限写域的 HITL-1 规划提案（若 Intent 源自不可信外部源则自动触发污点）。 |
+| **`review-stack`** | `stack_id` (UUIDv7) | 组装 `ChangeStack` Diff 与验证证据提示词，同时硬性声明 Agent 禁止发出 `approved` 决策。 |
+| **`triage-verification`** | `bundle_id` (UUIDv7) | 聚合失败测试项、SARIF 诊断、Flaky 历史与裁剪日志尾，引导 Agent 执行精准诊断修复。 |
 
 ---
 
@@ -844,12 +860,13 @@ type TokenClaims struct {
 
 ### 2.1 通用协议约定
 
-- **Base Path**：`/api/v1`
-- **双通道鉴权策略**：
-  - **人类 Web/CLI 会话**：HttpOnly + SameSite=Lax Session Cookie（含 `X-CSRF-Token` 校验）或个人 PAT（`vsp_`，用于 `users.id` 认证）。标注 `[Human-Only]` 的关键审批/策略接口**严格拒绝 `Authorization: Bearer vsc_<token>`**（返回 `403 FORBIDDEN_HUMAN_ONLY`）。
-  - **Agent / CI 自动化**：`Authorization: Bearer vsc_<token>`。
+- **Base Path**：`/api/v1`（另在根路径挂载 Prometheus `GET /metrics`）
+- **三类凭证与双通道鉴权策略**：
+  - **人类 Web Cookie 会话**：经 `POST /api/v1/auth/login`（bcrypt cost 10 校验）签发 `HttpOnly` + `SameSite=Lax` 的 **`verset_session`** Cookie（服务端仅存 SHA-256 哈希于 `user_sessions`）与可读 **`verset_csrf`** Cookie；所有非安全方法（`POST`/`PUT`/`PATCH`/`DELETE`，含 `/auth/logout`）在 Cookie 会话下必须附带常量时间匹配的 **`X-CSRF-Token`** 请求头（校验失败返回 `403 CSRF_TOKEN_INVALID`）。
+  - **人类 CLI / API PAT (`vsp_`)**：`Authorization: Bearer vsp_<token>`（免 CSRF，严禁用于 `/mcp`）。标注 `[Human-Only]` 的关键审批/治理/标签/分支/归档接口**严格拒绝 `Authorization: Bearer vsc_<token>`**（返回 `403 FORBIDDEN_HUMAN_ONLY`）。
+  - **Agent / CI 自动化 (`vsc_`)**：`Authorization: Bearer vsc_<token>`，全链路强绑定单仓 `repo_id`、Scope、路径白/黑名单与污点状态；所有仓库级路由统一执行 `auth.AuthorizeRepoAccess` 校验 `private` / `internal` / `public` 与有效 RBAC 权限（`read` / `triage` / `write` / `maintain` / `admin`），对非管理员访问无权/不存在私有仓返回统一 `403` 防探测。
 - **标准分页**：基于游标 `cursor`（UUIDv7 或时间序游标）与 `limit`（默认 `20`，最大 `100`），响应包含 `items` 与 `next_cursor`（无更多为 `null`）。
-- **幂等性**：所有关键创建/触发类 `POST` 接口支持 `Idempotency-Key` 请求头（24 小时去重窗口）。
+- **持久化幂等性**：关键 `POST` 写接口支持 `Idempotency-Key` 请求头，由 **SQLite `idempotency_records`（24 小时 TTL）+ 进程内 LRU 缓存**双层支撑，跨进程重启仍有效；同 Key 不同请求体哈希返回 `409 IDEMPOTENCY_CONFLICT`。
 - **标准错误响应（RFC 9457 `application/problem+json` 兼容）**：
 
 ```json
@@ -867,42 +884,49 @@ type TokenClaims struct {
 
 ---
 
-### 2.2 核心端点总览矩阵
+### 2.2 核心端点总览矩阵（对齐 `internal/api/router.go`）
 
 | 模块 | Method & Path | 鉴权要求 | 核心功能与关联表 |
 | :--- | :--- | :--- | :--- |
-| **System Health** | `GET /api/v1/healthz` | Public | 探活 SQLite WAL、`jj`/`git` 二进制可用性与版本状态（供容器 `HEALTHCHECK` 调用） |
-| **Repo & Mirror** | `POST /api/v1/repositories` | Human | 创建仓库（初始化 Bare Git + `.jj` 与默认策略） -> `repositories` |
-| | `GET /api/v1/repositories` | Human / `vsc_` (仅限绑定仓) | 列出可访问仓库 -> `repositories` |
-| | `GET /api/v1/repositories/{owner}/{repo}` | Human / `vsc_` | 仓库详情、Mirror 状态与策略配置 -> `repositories` |
-| | `PATCH /api/v1/repositories/{owner}/{repo}` | Human (Maintainer) | 更新保护策略（如 `allow_operator_approve_agent_change`、`debounce_window_sec`） |
-| | `PUT /api/v1/repositories/{owner}/{repo}/mirror` | Human (Maintainer) | 配置上游 GitHub/GitLab/Forgejo Mirror 地址、凭证引用与同步分支 |
-| | `POST /api/v1/repositories/{owner}/{repo}/mirror/sync` | Human / Cron | 手动触发从上游拉取至 `refs/mirrors/upstream/*` |
-| | `POST /api/v1/webhooks/upstream/{provider}` | HMAC Webhook 验签 | 接收上游 Push/PR/Issue 事件，拉取镜像并将外部文本标为 `untrusted_external` |
-| **Identity & Token** | `POST /api/v1/agents` / `GET /api/v1/agents` | Human | 注册/列举 `agent_identities`（如 `claude-code-local`、`codex-cli`） |
-| | `POST /api/v1/repositories/{owner}/{repo}/tokens` | Human-Only | 签发 `vsc_<token>`（绑定 `operator × agent × repo` + `intent` + `path_globs` + 预算） -> `capability_tokens` |
-| | `GET /api/v1/repositories/{owner}/{repo}/tokens` | Human-Only | 查询仓库下 Token 列表与污点/消费状态（不返回原文/Hash） |
-| | `DELETE /api/v1/repositories/{owner}/{repo}/tokens/{token_id}` | Human-Only | 立即吊销 Token -> `capability_tokens` + `audit_events` |
-| | `POST /api/v1/repositories/{owner}/{repo}/tokens/{token_id}/untaint` | Human-Only | 人工审校后显式解除会话污点 -> `capability_tokens` + `audit_events` |
-| **Intent & HITL-1** | `POST /api/v1/repositories/{owner}/{repo}/intents` | Human / `vsc_` | 创建 Intent/Spec -> `intents` |
-| | `GET /api/v1/repositories/{owner}/{repo}/intents` | Human / `vsc_` | 按状态筛选 Intent 列表（`draft | plan_pending | ...`） |
-| | `GET /api/v1/repositories/{owner}/{repo}/intents/{intent_id}` | Human / `vsc_` | 获取 Intent 详情、Plan 快照与关联 `ChangeStack` 摘要 |
-| | `POST /api/v1/repositories/{owner}/{repo}/intents/{intent_id}/plan` | Human / `vsc_` | 提交或修订 Plan 进入 `plan_pending` |
-| | `POST /api/v1/repositories/{owner}/{repo}/intents/{intent_id}/plan/decision` | **Human-Only (HITL-1)** | 批准/退回/终止 Plan（`plan_approved` / `draft` / `abandoned`）并可选自动派生/解锁写域 Token |
-| **Stack, Diff & Review** | `GET /api/v1/repositories/{owner}/{repo}/stacks` | Human / `vsc_` | 列举 `ChangeStack`（含 `is_selected`、`rank` 预留字段） |
-| | `GET /api/v1/repositories/{owner}/{repo}/stacks/{stack_id}` | Human / `vsc_` | 树状/有向栈详情：ordered `changes[]`、`jj_change_id`、冲突/审阅/验证态 |
-| | `GET /api/v1/repositories/{owner}/{repo}/changes/{jj_change_id}/diff` | Human / `vsc_` | 语法高亮行级 Diff + 版本历史 `change_revisions` + Agent Trace 行级归属叠加 |
-| | `GET / POST /api/v1/repositories/{owner}/{repo}/changes/{jj_change_id}/comments` | Human / `vsc_` | 基于 `jj_change_id` + `revision_id` + `file_path` + `line_range` 的锚定评论（Rebase 免疫） |
-| | `POST /api/v1/repositories/{owner}/{repo}/changes/{jj_change_id}/reviews` | **Human-Only (`approved`)** / `vsc_` (`write:review_feedback` 仅限 `changes_requested` \| `commented`) | 提交 Review 决策（`approved` / `changes_requested` / `commented`），执行 Author/Approver 隔离校验 -> `review_decisions` |
-| | `POST /api/v1/repositories/{owner}/{repo}/stacks/{stack_id}/merge` | **Human-Only** | 执行栈合入或前缀合入（校验 clean + approved + verification passed，写锁内 `jj` 变基导出） |
-| **Trajectory & Verify** | `POST /api/v1/repositories/{owner}/{repo}/agent-runs` | Human / `vsc_` | 上报 OTel GenAI + Agent Trace 兼容轨迹 -> `agent_runs` + Blob |
-| | `POST /api/v1/otel/v1/traces` | `vsc_` | 接收标准 OTLP/HTTP JSON `gen_ai.*` Span 子集（适配原生 OTel 客户端） |
-| | `GET /api/v1/repositories/{owner}/{repo}/changes/{jj_change_id}/agent-runs` | Human / `vsc_` | 查询挂接在该 Change 上的所有 `AgentRun` 轨迹与 Token/成本统计 |
-| | `POST /api/v1/repositories/{owner}/{repo}/verifications/trigger` | Human / `vsc_` | 触发 `rootless_container` / `dagger` / `external_webhook` 验证（受 Debounce 保护） |
-| | `POST /api/v1/repositories/{owner}/{repo}/verifications/bundles` | `vsc_` / 签名 Runner | 上报标准 `VerificationBundle` 证据及产物 Blob 引用 -> `verification_bundles` |
-| | `GET /api/v1/repositories/{owner}/{repo}/verifications/{bundle_id}` | Human / `vsc_` | 读取完整 `VerificationBundle` 与日志 Blob 下载 URL |
-| | `GET /api/v1/repositories/{owner}/{repo}/blobs/{sha256}` | Human / `vsc_` | 只读下载关联日志/产物 Blob（校验归属 `repo_id` 防越权读取） |
-| **Audit** | `GET /api/v1/repositories/{owner}/{repo}/audit-events` | Human (Maintainer) | 检索不可变安全与决策审计流 -> `audit_events` |
+| **System, Metrics & OpenAPI** | `GET /api/v1/healthz` | Public | 探活 SQLite WAL、`schema_version`、`jj`/`git` 版本状态（供容器 `HEALTHCHECK` 调用） |
+| | `GET /metrics` & `GET /api/v1/metrics` | Public | 纯 Go `sync/atomic` Prometheus v0.0.4 指标（HTTP 计数/耗时、SSE 连接、Go 运行时与仓库/栈/验证/审计计数） |
+| | `GET /api/v1/openapi.json` | Public | OpenAPI 3.1 规范文档 |
+| **Auth, Users, SSH & PAT** | `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/session` | Public / Human-Only | Cookie 会话登录/登出（`verset_session` + `verset_csrf` / `X-CSRF-Token`）与当前身份探测 -> `user_sessions` |
+| | `GET/POST /api/v1/users`, `GET/PATCH/DELETE /api/v1/users/{user_id}`, `PUT /api/v1/users/{user_id}/password` | Human-Only (Admin / Self) | 人类用户管理与 bcrypt 密码更新 -> `users` |
+| | `GET/POST/DELETE /api/v1/me/ssh-keys[/{key_id}]`, `/api/v1/users/{user_id}/ssh-keys[/{key_id}]` | Human-Only | SSH 公钥管理（`ssh.ParseAuthorizedKey` 校验，拒绝弱 `ssh-dss`） |
+| | `GET/POST /api/v1/tokens/pat`, `DELETE /api/v1/tokens/pat/{token_id}` | Human-Only | 人类 CLI/REST PAT（`vsp_*`）签发、列表与吊销 -> `capability_tokens` |
+| **Orgs, Teams & Access** | `GET/POST /api/v1/orgs`, `GET/PATCH/DELETE /api/v1/orgs/{org}` | Human-Only | 组织 CRUD -> `organizations` |
+| | `GET/PUT/DELETE /api/v1/orgs/{org}/members[/{user_id}]` | Human-Only | 组织成员角色管理 -> `organization_members` |
+| | `GET/POST /api/v1/orgs/{org}/teams`, `GET/PATCH/DELETE .../teams/{team}`, `GET/PUT/DELETE .../teams/{team}/members[/{user_id}]` | Human-Only | 层级团队与团队成员管理 -> `teams`, `team_members` |
+| | `GET/PUT/DELETE /api/v1/repositories/{owner}/{repo}/collaborators[/{user_id}]`, `/teams[/{team_id}]` | Human-Only (Admin) | 仓库协作者与团队 RBAC 授权 -> `repository_collaborators`, `repository_teams` |
+| **Repo & Mirror** | `POST /api/v1/repositories`, `GET /api/v1/repositories` | Human / `vsc_` (绑定仓) | 建仓（Bare Git + `jj`）及按 RBAC 过滤列举可见仓库 -> `repositories` |
+| | `GET/PATCH/DELETE /api/v1/repositories/{owner}/{repo}` | Human / `vsc_` (GET) | 仓库详情、策略更新（含 `read_deny_path_globs`、`secret_scan_push_enabled`、`require_attestation_on_merge`、`require_codeowners`）与危险删除 |
+| | `PUT .../mirror`, `POST .../mirror/sync`, `POST .../mirror/push` | Human-Only (Maintainer) | 完整 Mirror 配置、手动上游拉取、以及 Opt-in 双向回写（`PushTrunk` / `SyncStackToUpstream`） |
+| | `POST /api/v1/webhooks/upstream/{provider}` | HMAC Webhook 验签 | 接收 GitHub/GitLab/Forgejo/Gitea 入站事件，拉取镜像并将外部文本标为 `untrusted_external` |
+| **Identity & Agent Tokens** | `POST/GET /api/v1/agents`, `PATCH /api/v1/agents/{agent_id}` | Human / `vsc_` (GET) | 注册、列举与启停 `agent_identities` |
+| | `POST/GET .../tokens`, `DELETE .../tokens/{token_id}`, `POST .../tokens/{token_id}/untaint` | Human-Only | 签发/查询/吊销/人工解污 `vsc_*` 能力令牌 -> `capability_tokens` + `audit_events` |
+| **Intent & HITL-1** | `POST/GET .../intents`, `GET .../intents/{intent_id}`, `POST .../intents/{intent_id}/plan` | Human / `vsc_` | 创建/查询 Intent（含关联 Stacks）与提交多步骤 Plan -> `intents` |
+| | `POST .../intents/{intent_id}/plan/decision` | **Human-Only (HITL-1)** | 批准/退回/终止 Plan 并可选解锁写域 Token |
+| **Stack, Diff & Review** | `GET .../stacks`, `GET .../stacks/{stack_id}` | Human / `vsc_` | 列举与查看 `ChangeStack`（含 `needs_rebase`、`behind_trunk_count`、`is_selected`、`rank`） |
+| | `POST .../stacks/{stack_id}/{merge,close,reopen,rebase,select}` | **Human-Only** | 串行合入（含 DSSE & CODEOWNERS 门禁）、关闭/重开、显式 Rebase onto Trunk、Best-of-N 胜出栈择优 |
+| | `GET .../changes/{jj_change_id}/diff` | Human / `vsc_` | Unified Diff + 修订历史 + Agent Trace 行级归属 |
+| | `GET/POST .../changes/{jj_change_id}/comments`, `POST .../comments/{comment_id}/resolve`, `POST .../[changes/{jj_change_id}/]comments/{comment_id}/apply-suggestion` | Human / `vsc_` (写评); Human-Only (resolve/apply) | 锚定线程批注、支持 `suggested_patch` 与一键应用建议生成新修订 -> `review_comments` |
+| | `GET/POST .../changes/{jj_change_id}/reviews` | **Human-Only (`approved`)** / `vsc_` (`write:review_feedback`) | 提交 Review 决策，执行三层 Author/Approver 隔离校验 -> `review_decisions` |
+| **Trajectory, Verify & DSSE** | `POST .../agent-runs`, `GET .../changes/{jj_change_id}/agent-runs` | Human / `vsc_` | 上报与查询 OTel GenAI + Agent Trace 轨迹 -> `agent_runs` + Blob |
+| | `POST /api/v1/otel/v1/traces` | `vsc_` / Human (Write) | OTLP/HTTP JSON 轨迹桥接；强制单仓匹配（`vsc_`）或 `Write` RBAC + 防探测统一 403 |
+| | `POST .../verifications/trigger`, `GET .../verifications`, `GET .../verifications/{bundle_id}` | Human / `vsc_` | 触发与查询 `VerificationBundle`（含 `diagnostics`、Cobertura `coverage_report`、DSSE 字段） |
+| | `POST .../verifications/bundles` & `POST /api/v1/verification-bundles/{bundle_id}/ingest` | `vsc_` / 回调 HMAC | 上报验证结果（支持 `sarif_json`、`cobertura_xml`、`diagnostics`、`coverage_report`），自动签发 DSSE |
+| | `GET .../verifications/{bundle_id}/attestation`, `POST .../verifications/{bundle_id}/attestation/verify` | Human / `vsc_` | 读取与实时验签 Ed25519 `in-toto` DSSE v1 证明信封 |
+| | `GET .../blobs/{sha256}` | Human / `vsc_` | 仓库级作用域隔离的只读 Blob 下载 |
+| **Code Browser, Search & Memory** | `GET .../{tree,blob,blame,commits,compare,codeowners,agents-md,search}` | Human / `vsc_` | 代码浏览、Blame、提交历史、分支对比、CODEOWNERS、AGENTS.md 与词法检索（Agent 侧严格过滤 `read_deny_path_globs`） |
+| | `GET/POST/DELETE .../branches[/*]`, `GET/POST/DELETE .../tags[/*]`, `GET .../archive/*` | GET: Human/`vsc_`; 写操作与 Archive: **Human-Only** | 分支/标签管理（遵守 `protected_branches` 与不可变 Release 标签锁定）及 `.tar.gz`/`.zip` 归档下载 |
+| | `GET/PUT/DELETE .../memory[/{key}]` | Human / `vsc_` (写需 `write:changes`\|`write:telemetry` 且非 `quarantined`) | 持久化仓库知识条目读写 -> `repo_memory_entries` |
+| **Releases & Assets** | `GET/POST/PATCH/DELETE .../releases[/{release_id}]`, `POST .../releases/{release_id}/lock` | GET: Human/`vsc_`; 写/锁: **Human-Only** | 版本发布管理与 Ed25519 DSSE 不可变锁定 -> `releases` |
+| | `POST .../releases/{release_id}/assets`, `GET .../assets/{asset_id}/download`, `DELETE .../assets/{asset_id}` | 下载: Human/`vsc_`; 上传/删: **Human-Only** | 内容寻址 Release 附件上传、下载计数与删除 -> `release_assets` |
+| **Webhooks, Notifications & SSE** | `GET/POST/PATCH/DELETE .../webhooks[/{webhook_id}]`, `GET .../deliveries`, `POST .../deliveries/{delivery_id}/redeliver` | Human-Only (Admin) | 出站 Webhook 订阅、投递账本查询与手动重投 -> `outbound_webhooks`, `webhook_deliveries` |
+| | `GET /api/v1/notifications`, `POST /api/v1/notifications/{notification_id}/read`, `POST /api/v1/notifications/read-all` | Human-Only | 个人站内通知收件箱 -> `notifications` |
+| | `GET /api/v1/events/stream` | Human-Only | 实时 SSE 事件流（每 20s 心跳，按仓库 RBAC 校验订阅权限） |
+| **Audit** | `GET .../audit-events?since=&until=&format=csv\|json` & `GET /api/v1/audit-events` | Human-Only (Repo Maintainer / Global Admin) | 检索并导出不可变仓库级与全局审计账本（JSON / CSV） -> `audit_events` |
 
 ---
 
@@ -1090,12 +1114,18 @@ flowchart TD
 1. **入站（Upstream Mirror Webhook：`POST /api/v1/webhooks/upstream/{provider}`）**：
    - 支持 `provider`: `github`（校验 `X-Hub-Signature-256`）、`gitlab`（校验 `X-Gitlab-Token`）、`forgejo`（校验 `X-Forgejo-Signature` / `X-Gitea-Signature`）。
    - **安全规则**：入站 `push` 事件仅触发向 `refs/mirrors/upstream/*` 拉取同步；入站 `issues` / `pull_request` / `issue_comment` 事件若被映射为辅助 Intent 或外部上下文对象，**无例外强制置 `trust_tier = "untrusted_external"`**。
-2. **出站（Platform Webhook：`external_webhook` 验证请求 & 状态事件）**：
-   - 控制面向订阅端发送 JSON，附带标准头：
-     - `X-Verset-Event`: `verification.requested` | `intent.plan_pending` | `stack.merged`
+2. **出站仓库事件 Webhook（`internal/events/webhooks.go`）**：
+   - 支持 **17 类标准仓库事件**：`intent.plan_pending`, `intent.plan_approved`, `intent.plan_revised`, `intent.plan_abandoned`, `stack.created`, `stack.submitted`, `stack.merged`, `stack.closed`, `stack.reopened`, `stack.rebased`, `stack.best_of_n_selected`, `review.submitted`, `comment.created`, `comment.suggestion_applied`, `verification.completed`, `taint.triggered`, `release.published`（另 `notification.created` 仅用于个人 SSE 站内推送）。
+   - **SSRF 防护与重试**：请求前与拨号期双重校验目标 IP，封禁环回/私网/链路本地/云元数据/CGNAT/保留地址；5xx 或网络异常最多退避重试 3 次，投递记录持久化于 `webhook_deliveries` 并支持手动 `Redeliver`。
+   - **精确请求头与签名算法**：
+     - `User-Agent: Verset-Webhooks/1.0`
+     - `X-Verset-Event`: `<event_type>`
      - `X-Verset-Delivery`: `<uuidv7>`
-     - `X-Verset-Signature-256`: `sha256=<HMAC_SHA256(secret, raw_body)>`
-     - `X-Verset-Timestamp`: `<RFC3339>`（接收端应校验重放窗口 <= 300s）。
+     - `X-Verset-Timestamp`: `<RFC3339 UTC>`
+     - `X-Verset-Timestamp-Unix`: `<unix_ts>`（十进制 Unix 秒）
+     - `X-Verset-Signature-256`: `sha256=<HMAC_SHA256(secret, "<unix_ts>.<raw_body>")>`（仅当订阅配置了非空 `secret` 时附带；接收端使用 `X-Verset-Timestamp-Unix` 与原始请求体做常量时间验签）。
+3. **出站验证器 Webhook（`external_webhook`，`internal/verify/webhook.go`）**：
+   - 使用 `VERSET_VERIFY_WEBHOOK_URL` 与 `VERSET_VERIFY_WEBHOOK_SECRET` 发送 `X-Verset-Event: verification.requested`、`X-Verset-Delivery: <uuidv7>`、`X-Verset-Timestamp: <RFC3339>`、`X-Verset-Signature-256: sha256=<HMAC_SHA256(secret, "<timestamp>.<raw_body>")>`，并在载荷中注入绝对回调地址 `<VERSET_BASE_URL>/api/v1/verification-bundles/<bundle_id>/ingest` 与派生回调 HMAC 令牌。
 
 ---
 
@@ -1213,22 +1243,23 @@ type SnapshotCapableProvider interface {
 
 | 适配器 (`runner_kind`) | 底层运行机制 | 安全隔离与凭证边界 | 缓存与防抖机制 |
 | :--- | :--- | :--- | :--- |
-| **`rootless_container`** | 封装 Rootless Podman 或 Rootless Docker CLI 运行仓库定义镜像 | • `--network=none`（默认彻底断网）<br>• `--read-only` 根文件系统 + 限额 `--tmpfs /tmp:rw,noexec,nosuid,size=512m`<br>• `--cap-drop=ALL`、`--security-opt=no-new-privileges`<br>• `--pids-limit=256`、`--memory`、`--cpus`<br>• 挂载**只含目标 `tree_sha` 导出文件**的临时目录（绝不挂载 `.jj/`、`repo.git/` 或 `$VERSET_DATA_DIR`） | 若未配置 Dagger，通过只读挂载语言级只读缓存卷（如按锁文件 Hash 隔离的依赖缓存只读层）加速本地重复运行 |
-| **`dagger`** | 封装受控 `dagger` CLI 子进程（`v0.21.12`，预留可选 `dagger.io/dagger` Worker）执行仓库 `.dagger` 或根目录 `dagger.json` 流水线 | • 继承宿主 Rootless BuildKit Daemon 隔离<br>• 若 `TaintedOrigin == true`，强制传参限制敏感 Secret 注入，阻断外发步骤<br>• 解析 Dagger OpenTelemetry/日志流提取 BuildKit 缓存命中率 | 利用 BuildKit **Content-Addressable DAG 缓存**，代码未触及模块在毫秒/秒级跳过重建（解决 8 分钟内环等待痛点），同时保持控制面基础镜像极简 |
-| **`external_webhook`** | Control Plane 触发 `verification.requested` Webhook 推送至外部现有 CI（GitHub Actions / Woodpecker / Jenkins） | • 请求附带短期单次回调签名凭证（仅允许回传该 `bundle_id` 结果，有效期默认 30 分钟）<br>• **若当前关联会话 `taint_state != "clean"`，策略网关禁止触发 `external_webhook`** | 内置 **Debounce Window（默认 20 秒）**：当 Agent 高频连续 `change_apply_patch` 时，仅合并最新修订后触发外部 CI，防止账单雪崩 |
+| **`rootless_container`** | 封装 Rootless Podman 或 Rootless Docker CLI 运行仓库定义镜像 | • 默认 `--network=none`（彻底断网）；**绝不在无活跃出口代理时省略 `--network=none`**<br>• 开启 `allowlist_proxy` 时，仅在非污点会话且 `VERSET_VERIFY_EGRESS_ALLOWLIST` 非空时拉起宿主侧临时 HTTP/HTTPS `CONNECT` 出口白名单代理（`internal/verify/egress_proxy.go`）：强制单次解析直连防 DNS 重绑定，封禁环回/RFC1918/链路本地/云元数据/ULA/CGNAT/保留 IP，剥离调用方自定义代理环境变量并注入 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`，容器退出即刻关闭代理；若污点或白名单为空则 **Fail-Closed 退回 `--network=none`**<br>• `--read-only` 根文件系统 + `--tmpfs /tmp:rw,noexec,nosuid,size=512m` + `--cap-drop=ALL` + `--security-opt=no-new-privileges` + `--pids-limit=256`、`--memory`、`--cpus`<br>• 仅挂载目标 `tree_sha` 干净导出目录（绝不挂载 `.jj/`、`repo.git/` 或 `$VERSET_DATA_DIR`） | 自动安全收集并解析工作区产出的 **SARIF 2.1.0**（`sarif_json`）与 **Cobertura XML**（`coverage_cobertura`）产物（防符号链接逃逸，单文件上限 16 MiB） |
+| **`dagger`** | 封装受控 `dagger` CLI 子进程（`v0.21.12`，预留可选 `dagger.io/dagger` Worker）执行仓库 `.dagger` 或根目录 `dagger.json` 流水线 | • 继承宿主 Rootless BuildKit Daemon 隔离<br>• 若 `TaintedOrigin == true`，强制传参限制敏感 Secret 注入，阻断外发步骤<br>• 解析 Dagger OpenTelemetry/日志流提取 BuildKit 缓存命中率 | 利用 BuildKit **Content-Addressable DAG 缓存**，同时自动收集与解析 SARIF 2.1.0 与 Cobertura XML 产物 |
+| **`external_webhook`** | Control Plane 触发 `verification.requested` Webhook 推送至外部现有 CI（GitHub Actions / Woodpecker / Jenkins） | • 校验 `VERSET_BASE_URL` 与 `VERSET_VERIFY_WEBHOOK_URL` 非空合法；使用 `VERSET_VERIFY_WEBHOOK_SECRET` 持久化派生回调 HMAC 密钥，回调地址指向 `<baseURL>/api/v1/verification-bundles/<bundleID>/ingest`<br>• **若当前关联会话 `taint_state != "clean"`，策略网关禁止触发 `external_webhook`** | 内置 **Debounce Window（默认 20 秒）**；`ingest` 接口支持上报 `sarif_json`、`cobertura_xml`、`diagnostics` 与 `coverage_report` 并自动计算 `coverage_delta` |
 
 #### Flaky 检测基线算法（v0.1 轻量实现）
 - 控制面基于历史 `verification_bundles`（同仓 + 同 `target_suite` + 同 `test_name`）统计最近 20 次运行记录：
   - 若某次失败测试在同一 `tree_sha` 自动重试（最多 1 次）后通过，状态标为 `flaky` 并置 `flaky.is_flaky = true`；
   - 或在仓库近 20 次主干通过运行中，该失败用例在无源码变更情况下出现过非零失败率，则在返回卡片中标注 `flaky_confidence` 与 `historical_pass_rate`，防止 Agent 陷入死循环盲目重写业务代码。
 
-### 3.3 Phase 2 Firecracker / Kata 与 `in-toto` 平滑演进路径
+### 3.3 Ed25519 `in-toto` DSSE v1 签章（已落地）与 Phase 2 Firecracker / Kata 演进
 
-1. **Firecracker 接入零重构**：在 Phase 2 引入 `internal/verify/firecracker` 实现 `SnapshotCapableProvider`：
-   - 预热黄金基线环境后调用 `Pause`（`PATCH /vm` `Paused`）+ `CreateSnapshot`（`PUT /snapshot/create`）；
-   - 每个 `Change` 验证仅需 `LoadSnapshot`（`PUT /snapshot/load` 映射 `mem_backend` 与只读基线驱动器）+ `Resume`（`PATCH /vm` `Resumed`）实现 ~50–150 ms 级硬件虚拟化启动，并在主机侧挂接外部 **Credential Isolation Proxy**。
-   - **数据库字段复用**：`verification_bundles.runner_kind` 在 Phase 2 迁移脚本放宽 `CHECK` 约束追加 `firecracker` 与 `kata`，上游接口结构 `SandboxSpec` 与 `VerificationBundle` 字段完全无需破坏性变更。
-2. **`in-toto` 密码学证明挂接**：v0.1 `VerificationBundle` 已预留 `attestation_format`（默认 `"none"`）与 `attestation_blob_sha256`（`null`）；Phase 2 控制面使用 `github.com/in-toto/in-toto-golang`（Apache-2.0）对 `VerificationBundle` 核心摘要（`tree_sha + environment_digest + test_summary + status`）签发 **SLSA / in-toto DSSE Envelope** 并落盘 Blob，Merge Gate 将校验签名合法性。
+1. **Ed25519 `in-toto` DSSE v1 密码学证明（已落地，`internal/verify/attestation.go`）**：
+   - `verset serve` 启动时通过 `verify.LoadOrCreateAttestationSigner(cfg.EffectiveAttestationKeyPath())` 加载或自动创建 `0600` 权限的 PKCS8 Ed25519 私钥（默认 `$VERSET_DATA_DIR/keys/attestation_ed25519.pem`）。
+   - 每次验证执行完成或经 `/ingest` 入库，以及每次调用 `POST .../releases/{release_id}/lock` 锁定不可变 Release 时，控制面自动生成符合 `https://in-toto.io/Statement/v1` + PAE 规范的 DSSE JSON 信封，落盘至内容寻址 Blob 池并回填 `attestation_format = "in-toto-dsse-v1"` 与 `attestation_blob_sha256`。
+   - 当仓库开启 `policy_json.require_attestation_on_merge = true` 时，HITL-2 合并门禁从 Blob 池加载最新通过验证包的 DSSE 信封并经 `AttestationSigner.VerifyDSSE` 验签（篡改或缺失立即失败返回 `domain.ErrAttestationInvalid`）；同理 `require_codeowners = true` 门禁校验审批人匹配 `CODEOWNERS` 规则（缺失返回 `domain.ErrCodeOwnerRequired`）。
+2. **Firecracker / Kata 硬件隔离接入零重构（Phase 2 预留）**：
+   - Phase 2 引入 `internal/verify/firecracker` 实现 `SnapshotCapableProvider`（`Pause` / `CreateSnapshot` / `LoadSnapshot` / `Resume`），实现 ~50–150 ms 级硬件虚拟化启动与主机侧外部 **Credential Isolation Proxy**；`verification_bundles.runner_kind` 仅需增量迁移追加 `firecracker` / `kata`，上游 `SandboxSpec` 与 `VerificationBundle` 契约零破坏性变更。
 
 ---
 
@@ -1328,13 +1359,22 @@ type SnapshotCapableProvider interface {
         "type": "object",
         "required": ["kind", "blob_sha256", "size_bytes", "mime_type", "uri"],
         "properties": {
-          "kind": { "type": "string", "enum": ["stdout_log", "stderr_log", "junit_xml", "coverage_lcov", "screenshot", "benchmark_json"] },
+          "kind": { "type": "string", "enum": ["stdout_log", "stderr_log", "junit_xml", "coverage_lcov", "coverage_cobertura", "sarif_json", "screenshot", "benchmark_json"] },
           "blob_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
           "size_bytes": { "type": "integer", "minimum": 0 },
           "mime_type": { "type": "string" },
           "uri": { "type": "string" }
         }
       }
+    },
+    "diagnostics": {
+      "type": "array",
+      "description": "SARIF 2.1.0 解析后的结构化行级诊断注释（file_path, line, severity, rule_id, message）",
+      "items": { "type": "object" }
+    },
+    "coverage_report": {
+      "type": ["object", "null"],
+      "description": "Cobertura XML 解析后的汇总与逐文件覆盖率报告"
     },
     "attestation_format": { "type": "string", "enum": ["none", "in-toto-dsse-v1"] },
     "attestation_blob_sha256": { "type": ["string", "null"] }
@@ -1416,4 +1456,4 @@ type SnapshotCapableProvider interface {
 | :--- | :--- |
 | **`internal/domain` & `internal/store/sqlite`**（`01-database-schema.md`） | 1. 共享领域枚举与结构定型于 `internal/domain`，接口主键使用 UUIDv7，时间使用 ISO-8601 UTC RFC3339。<br>2. `capability_tokens` 存储 `token_hash`、`token_kind`（`vsc_`/`vsp_`）、`operator_id`、`agent_identity_id`、`repo_id`、`intent_id`、`write_path_globs_json`、`deny_path_globs_json`、`taint_state` 及预算计数。<br>3. `context_snapshots`（保持规范枚举 `index_kind='tree_sitter_repomap'` 无需改表，由 v0.1 Pure-Go `SymbolExtractor` 生成）缓存 Repo Map 拓扑；`agent_runs`（`trajectory_blob_sha256` / `agent_trace_json`）、`verification_bundles`（`stdout_blob_sha256` / `artifacts_json` / `attestation_blob_sha256`）仅存结构化摘要并引用 `$VERSET_DATA_DIR/blobs/sha256/...`。<br>4. 全部策略拦截、污点触发、HITL-1 审批与 Review 批准均原子写入 `audit_events`，且 `review_decisions` 物理约束阻止 `reviewer_agent_id IS NOT NULL` 写入 `approved`。 |
 | **`internal/vcs/jjengine` & `gitgw` & `mirror`**（`02-vcs-and-jj-engine.md`） | 1. MCP `change_apply_patch` 与 REST `merge` 必须经仓库级串行写互斥锁调用 `jjengine` 执行变更、级联 Rebase 与 `jj git export`。<br>2. 外部 Git Push `pre-receive` 复用 `internal/auth` 的 `vsc_` Token 校验与 `path_globs` 检查。<br>3. `mirror` 拉取的外部 PR/Issue 上下文通过 `trust_tier = "untrusted_external"` 接入零信任污点网关。 |
-| **`cmd/verset` & `internal/config` & `web/`**（`00-adr-and-v0.1-scope.md` & `04-repo-structure-and-dev-plan.md`） | 1. `chi/v5` 单一 HTTP 路由器统一承载 `web/`（`//go:embed`）、`/mcp`、`/api/v1/...`（含 `/api/v1/healthz`）与 `/{owner}/{repo}.git/...`。<br>2. `VERSET_REPOMAP_MAX_TOKENS`（默认 `1500`）、`VERSET_VERIFY_RUNNER`、`VERSET_VERIFY_EGRESS_POLICY` 由 `internal/config` 注入 `repomap` 与 `verify`。<br>3. 全栈依赖严格遵守 Apache-2.0 / MIT / BSD 合规白名单（`go-sdk v1.9.1`、`chi/v5`、Go 标准库 `go/parser`+`go/ast`、`doublestar`、`google/uuid`、`dagger` CLI、`in-toto-golang`）。 |
+| **`cmd/verset` & `internal/config` & `internal/events` & `web/`**（`00-adr-and-v0.1-scope.md` & `04-repo-structure-and-dev-plan.md`） | 1. `chi/v5` 单一 HTTP 路由器统一承载 6 标签 `web/`（`//go:embed`）、`/mcp`（Streamable HTTP，另配 `verset mcp stdio`）、`/metrics`、`/api/v1/...`（含 `/healthz`、`/openapi.json`、`/events/stream`）与 `/{owner}/{repo}.git/...`。<br>2. 全部 23 项 `VERSET_*` 环境变量（含 `VERSET_REPOMAP_MAX_TOKENS`、`VERSET_VERIFY_*`、`VERSET_SESSION_*`、`VERSET_ATTESTATION_KEY_PATH`、`VERSET_BLOB_GC_*`、`VERSET_SECRET_SCAN_ENABLED`、`VERSET_MIRROR_PUSH_ENABLED` 与环回限定 `VERSET_PPROF_ADDR`）由 `internal/config` 与 `cmd/verset` 注入各服务。<br>3. 全栈依赖严格遵守 ADR-004 Permissive 白名单（`go-sdk v1.9.1`、`chi/v5`、Go 标准库 `go/parser`+`go/ast`+`crypto/ed25519`、`doublestar`、`google/uuid`、`dagger` CLI）。 |

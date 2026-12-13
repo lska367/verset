@@ -26,8 +26,9 @@
 ### 0.2 共享规范契约对齐（Shared Canonical Contract）
 
 - **主键与时间格式**：平台实体主键统一为 UUIDv7 字符串（`TEXT PRIMARY KEY`）；`jj_change_id` 为 Jujutsu 原生 Change ID（`TEXT`，反向十六进制 `k–z` 编码）；所有时间戳统一为 ISO-8601 UTC（`TEXT`，RFC 3339，如 `2026-12-12T19:45:00Z`）。
-- **规范数据库表（14 张表）**：
-  `users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events`
+- **规范数据库表（Schema v2：28 张表）**：
+  - `00001` 核心 14 张表：`users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events`
+  - `00002` 扩展 14 张表：`user_sessions`, `organizations`, `organization_members`, `teams`, `team_members`, `repository_collaborators`, `repository_teams`, `releases`, `release_assets`, `outbound_webhooks`, `webhook_deliveries`, `notifications`, `idempotency_records`, `repo_memory_entries`
 - **规范枚举值（严禁擅自增改）**：
   - `intents.status`: `draft | plan_pending | plan_approved | in_progress | completed | abandoned`
   - `change_stacks.status`: `open | merging | merged | closed`
@@ -36,15 +37,15 @@
   - `verification_bundles.status`: `pending | passed | failed | flaky`
   - `verification_bundles.runner_kind`: `rootless_container | dagger | external_webhook`
 - **规范端点与鉴权**：
-  - Git Smart HTTP：`/{owner}/{repo}.git/...`
-  - REST API：`/api/v1/...`
-  - MCP Server：`/mcp`（Streamable HTTP）
+  - Git Smart HTTP：`/{owner}/{repo}.git/...`（与 SSH 共用完整仓库 RBAC：`private` / `internal` / `public` + 协作者/团队/组织权限）
+  - REST API：`/api/v1/...`（+ `/metrics`、`/api/v1/openapi.json`）
+  - MCP Server：`/mcp`（Streamable HTTP）及 `verset mcp stdio`
   - Agent 鉴权请求头：`Authorization: Bearer vsc_<token>`（绑定 `operator_id × agent_identity_id × repo_id` 及可选 `intent_id`）
-- **v0.1 Explicit Non-Goals（严格边界）**：
-  - **不做** 投机式多车道并发合并队列（Batching / Bisection / Scope-aware Lanes）与自动 `Conflict-Resolver Agent`（v0.1 仅实现目标 `trunk` 写锁保护下的串行合并与一等冲突状态标注）；
-  - **不做** 上游 GitHub/GitLab/Forgejo PR 与 Check 状态双向回写（Phase 1 仅落地 `mirror` 上游单向拉取，双向桥接留待 Phase 2）；
+- **仍留待 Phase 2 / 3 的边界（Non-Goals）**：
+  - **不做** 投机式多车道并发合并队列（Batching / Bisection / Scope-aware Lanes）与自动 `Conflict-Resolver Agent`（保持目标 `trunk` 写锁保护下的串行合并、显式 `RebaseStackOntoTrunk` 与一等冲突状态标注）；
   - **不做** `xet-core` 块级大资产去重与 Git LFS 服务端（Phase 2/3 演进）；
-  - **不做** Best-of-N 锦标赛比选编排与 Difftastic AST 结构化语义 Diff（仅预留 `change_stacks` 与 `intents` 的 `1:N` 外键关联）。
+  - **不做** Difftastic AST 结构化语义 Diff（当前支持 Unified/Split 文本 Diff 与 Structural Outline）。
+  - *(注：上游 Mirror 仍严格以**单向拉取 Pull-Only** 为默认行为；Opt-in 双向回写现已实现于 `internal/vcs/mirror/writeback.go`，默认关闭，详见第 5.2 节。)*
 
 ---
 
@@ -116,11 +117,12 @@ jj -R "$JJ_DIR" --ignore-working-copy --no-pager --color=never \
 ```text
 $VERSET_DATA_DIR/
 ├── db/
-│   ├── verset.db                        # SQLite WAL 主库（14 张规范表 + goose_db_version，含 -wal / -shm）
+│   ├── verset.db                        # SQLite WAL 主库（Schema v2：28 张规范表 + goose_db_version，含 -wal / -shm）
 │   ├── verset.db-wal
 │   └── verset.db-shm
-├── ssh/
-│   └── host_ed25519_key                 # 控制面内置 SSH 服务端主机私钥（首次启动自动生成，0600）
+├── keys/
+│   └── attestation_ed25519.pem          # Ed25519 DSSE 签章私钥（0600，可由 VERSET_ATTESTATION_KEY_PATH 覆写）
+├── ssh_host_ed25519_key                 # 控制面内置 SSH 服务端主机私钥（首次启动自动生成，0600）
 ├── control.sock                         # 本地 Unix Domain Socket（Hook 子进程 <-> 控制面 RPC 通道，0600）
 ├── blobs/
 │   └── sha256/<ab>/<cd>/<full_sha256>   # 大体积 Agent Trajectory、VerificationBundle 日志与产物
@@ -179,7 +181,7 @@ $VERSET_DATA_DIR/
 
 | HTTP 方法与路径 | 查询/请求头特征 | 鉴权与策略前置动作 | 后端执行与响应契约 |
 | :--- | :--- | :--- | :--- |
-| `GET /{owner}/{repo}.git/info/refs` | `?service=git-upload-pack` 或 `?service=git-receive-pack`；可选请求头 `Git-Protocol: version=2` | • 公有仓 `git-upload-pack` 可选匿名读（若配置）；私有仓强制校验 Basic/Bearer。<br>• `git-receive-pack` **强制认证**（人类 PAT/会话或 `vsc_` Token），校验 `repo_id` 匹配且未过期/吊销。 | • 注入 `GIT_PROTOCOL`（若客户端携带）。<br>• 输出 Git Smart HTTP 引导 pkt-line（`# service=<svc>\n` + `0000`）后流式拼接 `git <svc> --stateless-rpc --advertise-refs <repo.git>` 输出。<br>• 响应 `Content-Type: application/x-<svc>-advertisement`、`Cache-Control: no-cache`。 |
+| `GET /{owner}/{repo}.git/info/refs` | `?service=git-upload-pack` 或 `?service=git-receive-pack`；可选请求头 `Git-Protocol: version=2` | • 共用 `authorizeHumanAction` + `domain.RepoAccessStore`（`GetEffectiveRepoPermission`）：`public` 允许匿名/登录读；`internal` 要求登录读；`private` 严格要求 owner、全局 admin 或有效权限 `>= read`（无关 `member`/`viewer` 一律返回 403）。<br>• `git-receive-pack` **强制认证**（人类 PAT `vsp_` 或 `vsc_` 令牌）：人类须满足 owner/admin/`>= write`（禁止 `viewer` 与归档仓写），`vsc_` 令牌须满足 `repo_id` 匹配且未过期/吊销。 | • 注入 `GIT_PROTOCOL`（若客户端携带）。<br>• 输出 Git Smart HTTP 引导 pkt-line（`# service=<svc>\n` + `0000`）后流式拼接 `git <svc> --stateless-rpc --advertise-refs <repo.git>` 输出。<br>• 响应 `Content-Type: application/x-<svc>-advertisement`、`Cache-Control: no-cache`。 |
 | `POST /{owner}/{repo}.git/git-upload-pack` | `Content-Type: application/x-git-upload-pack-request`；支持 `Content-Encoding: gzip` | • 读取权限校验。<br>• 若为 `vsc_` Token：强制校验 `claims.RepoID == repo.ID`（阻断跨仓读）。 | • 自动识别 `gzip` 请求体解压管道。<br>• 驱动 `git-upload-pack --stateless-rpc <repo.git>`（无需仓库写锁，高并发只读）。<br>• 响应 `Content-Type: application/x-git-upload-pack-result`。 |
 | `POST /{owner}/{repo}.git/git-receive-pack` | `Content-Type: application/x-git-receive-pack-request`；支持 `Content-Encoding: gzip` | • 写权限校验。<br>• 若为 `vsc_` Token：核验 `write:changes` scope 与绑定的 `intent_id` 状态（若仓开启 Plan Gate，必须为 `plan_approved` 或 `in_progress`）。 | • 签发短时 `push_tx_id` 并通过环境变量传入 `git-receive-pack --stateless-rpc <repo.git>`。<br>• 实际写校验与落盘通过第 4 节的 `pre-receive` / `proc-receive` / `post-receive` 闭环执行；`defer` 兜底回收 Push 租约。 |
 
@@ -188,7 +190,7 @@ $VERSET_DATA_DIR/
 基于 `golang.org/x/crypto/ssh`（`v0.61.0`, BSD-3-Clause）在 `VERSET_SSH_ADDR`（默认 `:2222`）运行内嵌轻量 SSH 守护协程：
 
 1. **连接与密钥认证 (`PublicKeyCallback`)**：
-   - 加载 `$VERSET_DATA_DIR/ssh/host_ed25519_key`（不存在时生成 Ed25519 主机密钥，拒绝弱 DSA/RSA-1024 算法）。
+   - 加载 `$VERSET_DATA_DIR/ssh_host_ed25519_key`（不存在时生成 Ed25519 主机密钥并强制 `0600` 权限，拒绝弱 `ssh-dss`/RSA-1024 算法）。
    - 支持双主体公钥映射：
      - **人类用户公钥**：关联 `users.id`（默认绑定操作人身份）。
      - **Agent 专用部署/执行公钥（可选）**：绑定至具体的 `(operator_id, agent_identity_id, repo_id)` 及约束策略（若未配置专用 Agent SSH 密钥，Agent 客户端统一走带 `Authorization: Bearer vsc_<token>` 的 Smart HTTP，以获得最细粒度的 `intent_id` + `path_globs` + `taint` 运行时隔离）。
@@ -196,7 +198,7 @@ $VERSET_DATA_DIR/
 2. **会话请求安全解析（严禁 Shell 注入）**：
    - 拒绝 PTY 请求、端口转发（`tcpip-forward`）及交互式 Shell 请求。
    - 接收 `env` 请求时仅允许透传白名单变量 `GIT_PROTOCOL`（正则校验 `^version=[12]$`）。
-   - 解析 `exec` 请求载荷：仅精确匹配 `^(git-upload-pack|git-receive-pack)\s+'?/?([a-zA-Z0-9._-]+)/([a-zA-Z0-9._-]+?)(?:\.git)?'?$`，绝不调用 `/bin/sh -c`。
+   - 解析 `exec` 请求载荷：仅精确匹配 `^(git-upload-pack|git-receive-pack)\s+'?/?([a-zA-Z0-9._-]+)/([a-zA-Z0-9._-]+?)(?:\.git)?'?$`，绝不调用 `/bin/sh -c`；与 Smart HTTP 共用同一 `authorizeHumanAction` 仓库 RBAC 校验矩阵（严格拦截无权 `private` 仓克隆/推送及 `viewer`/归档仓写入）。
    - 将 `ssh.Channel` 的标准输入/输出/Stderr 直接管道连接至对应 `git-upload-pack` 或 `git-receive-pack <repo.git>` 子进程，退出时发送标准 `exit-status` SSH 频道请求并执行 `defer` 租约释放。
 
 ### 3.4 AGit-Flow 协议支持 (`refs/for/<target>/<topic>` 与 Push Options)
@@ -302,6 +304,8 @@ sequenceDiagram
      - **默认系统黑名单（Default Deny）**：与 `01`/`03` 对齐，默认保护黑名单固定为 **`[".git/**", ".jj/**", ".verset/**", ".forge/**", ".github/workflows/**", ".gitlab-ci.yml", "AGENTS.md"]`**。其中控制/CI 配置路径默认禁止 Agent 修改；`AGENTS.md` 默认禁止修改（仅当人类策略显式授权、批准计划包含且令牌 `taint_state == 'clean'` 时方可放行）；一旦令牌 `taint_state != 'clean'`（`'tainted'` 或 `'quarantined'`），则无条件封禁 `AGENTS.md` 并叠加拒绝修改构建脚本（`Makefile`、`Dockerfile`、`Taskfile.yml`）及仓库策略文件。
      - **Symlink Escape 检查**：通过 `git diff-tree -r --raw <commit>` 捕获所有新增/修改的 mode `120000` 符号链接条目，读取目标路径内容，若为绝对路径或规范化后逃逸出仓库根目录，直接拒绝！
 3. **文件大小与数量防爆护栏**：单次推送若包含超出仓策略上限（如默认单文件 `> 50 MB`）的二进制大文件且未放行，在进主库前拦截提示。
+4. **不可变 Release 标签保护（Immutable Release Tag Guard）**：对所有针对 `refs/tags/<tag_name>` 的更新或删除，在 `pre-receive` 中通过 `domain.ReleaseStore.IsTagLockedImmutable(ctx, repoID, tagName)` 校验；一旦该标签所属 Release 已被锁定为不可变（`is_immutable = 1`），**即便是人类管理员也被硬性拒绝**（返回 `domain.ErrReleaseImmutable`，审计事件 `vcs.push_immutable_tag_denied`）。
+5. **隔离区推送密钥扫描（Quarantine Push Secret Scanning）**：当 `repo.Policy().EffectiveSecretScanPush(cfg.SecretScanEnabled)` 开启时（全局默认 `VERSET_SECRET_SCAN_ENABLED=true`，支持单仓 `policy_json.secret_scan_push_enabled` 覆写），`HookServer` 在**获取仓库写锁之前**并发扫描 `GIT_QUARANTINE_PATH` 内新增提交引入的 Blob（`git log --raw --no-abbrev -z ... --not --all` + `git cat-file --batch`），调用 `auth.ScanFirstSecret` 检测 AWS、GitHub（Classic & Fine-grained）、Verset (`vsc_`/`vsp_`)、Anthropic (`sk-ant-`)、OpenAI (`sk-proj-`/`sk-svcacct-`)、PEM 私钥头、Slack、Stripe 与 Google API 密钥（自动跳过二进制文件、`.git/` 与 `EXAMPLE`/`DUMMY`/`REDACTED`/`xxxx` 占位符）。一旦命中，立即拒绝推送并返回脱敏摘要（仅含规则 ID、文件路径、行号与掩码前缀如 `AKIA****...`，绝不回显明文密钥；错误 `domain.ErrSecretDetected`，审计事件 `vcs.push_secret_detected`）。
 
 ### 4.4 MCP / UI 端变更事务（`change_apply_patch` 与 `stacks/{id}/merge`）
 
@@ -374,6 +378,20 @@ v0.1 不做投机并行队列（Non-Goal），采用写锁内确定性变基合�
        - 若 `tx_kind` 为 `mcp_patch` / `stack_merge`（SQLite 未提交，客户端未收到成功响应），直接执行 `jj op restore <pre_jj_op_id> --what repo` + `jj git export` 恢复一致性，清除 `tx_journal.json` 并写入 `audit_events(vcs.crash_recovered)`。
 4. **历史修订对象防 GC 丢失**：每次创建新的 `change_revisions` 时，在 `repo.git` 写入轻量引用 `refs/verset/keep/<revision_id>`（或设置 `gc.pruneExpire = 90.days.ago` 配合按 Stack 生命周期清理归档），确保审阅者查看已被 Force-Push 覆盖的旧 Revision Diff 时永远不会遇到 `git object missing`。
 
+### 4.6 只读代码浏览、显式栈 Rebase 与 `CODEOWNERS` 引擎 (`jjengine`)
+
+除核心写事务外，`internal/vcs/jjengine` 提供三类完整的一等仓库原语（所有路径与引用参数均严格防护 `..` 目录穿越与 `-` 参数注入）：
+
+1. **只读代码浏览、Refs、Blame、Compare 与 Archive（`internal/vcs/jjengine/browse.go`）**：
+   - `ListTree(ctx, repoPath, ref, dirPath)` / `ReadFile(ctx, repoPath, ref, filePath, maxBytes)`：按指定 Branch/Tag/Commit 列出目录树与读取带大小上限的文件 Blob（含二进制探测）。
+   - `ListBranches` / `CreateBranch` / `DeleteBranch` 与 `ListTags` / `CreateTag` / `DeleteTag`：完整分支与标签生命周期管理（删除分支遵守 `protected_branches`，删除标签遵守 `IsTagLockedImmutable`）。
+   - `ListCommits(ctx, repoPath, ref, pathFilter, limit, offset)`、`BlameFile(ctx, repoPath, ref, filePath)`、`CompareRefs(ctx, repoPath, baseRef, headRef)`（返回提交列表、变动文件与 Unified Diff）及 `ArchiveRef(ctx, repoPath, ref, format, w)`（流式输出 `tar.gz`/`tgz`、`zip`、`tar` 归档）。
+2. **显式 ChangeStack 变基（`internal/vcs/jjengine/patch.go`: `RebaseStackOntoTrunk`）**：
+   - 在仓库级写锁内先执行 `jj git import`，再执行 `jj rebase -s <bottom_jj_change_id> --onto <trunkSHA>`（遇意外错误立即 `jj op restore` 回滚），并通过 `jj resolve --list` 逐层返回 `{JJChangeID, NewCommitSHA, NewTreeSHA, ParentSHAs, HasConflicts, ConflictFiles, ChangedFiles}`。
+   - 联动 `hitl.RebaseStack`：当某层 `Change` 的 `tree_sha` 未改变时自动保留既有 `approved` 审阅裁决与评论锚点；若文件改动或发生冲突，自动标记受影响文件上的未解决评论为 `outdated`。
+3. **`CODEOWNERS` 解析与路径匹配（`internal/vcs/jjengine/codeowners.go`）**：
+   - 按 GitHub 标准优先级加载 `.github/CODEOWNERS` -> `CODEOWNERS` -> `docs/CODEOWNERS`（`LoadCodeOwners`），采用 `doublestar/v4` 实现标准 **last-match-wins** 规则匹配（`MatchOwnersForPaths`），直接满足 `hitl.CodeOwnersMatcher`（支撑 `require_codeowners` 合并门禁，校验 `@user`、邮箱或 `@org/team` 审批人）与 MCP `codeowners_get` 工具。
+
 ---
 
 ## 5. 标准 Git <-> Change Stack 映射与上游 Mirror Bridge (`internal/vcs/mirror`)
@@ -426,6 +444,10 @@ flowchart LR
 4. **外部凭证与“致命三连”污点防线**：
    - 上游私有仓拉取所需的 PAT / SSH Key 仅以环境变量名或密钥路径引用存于 `repositories.mirror_auth_kind` / `mirror_auth_ref`（禁止明文落库），且仅 `mirror` 后台进程可读取，**绝不注入 MCP、Agent 令牌或验证沙箱**。
    - 若用户同时启用了上游 PR/Issue 元数据只读同步（供 Agent 通过 `verset://repo/{owner}/{repo}/external/...` 读取上下文），`mirror` 写入数据时**无例外打标 `trust_tier = 'untrusted_external'`**，配合 `internal/mcp` 的单向不可逆 Sticky Taint 策略直接阻断“致命三连”攻击（详见 `03-mcp-and-api-contracts.md` 第 1.6 节）。
+5. **Opt-In 双向镜像回写桥接（`internal/vcs/mirror/writeback.go`，默认关闭）**：
+   - 为严守 ADR-001 的默认安全原则，服务端默认维持 **Pull-Only（`VERSET_MIRROR_PUSH_ENABLED=false`）**。仅当运维显式开启全局环境变量 `VERSET_MIRROR_PUSH_ENABLED=true` **且**仓库管理员将 `repositories.mirror_bidirectional = 1` 时，才允许通过人类专用接口 `POST /api/v1/repositories/{owner}/{repo}/mirror/push` 触发以下双向操作（否则返回 `ErrMirrorPushDisabled`）：
+     - **`PushTrunk`**：使用隔离的镜像凭证将本地已合入主干推送至上游 `mirror_upstream_trunk_branch`（或 `default_branch`），所有错误消息与审计日志强制执行凭证脱敏；
+     - **`SyncStackToUpstream`**：将指定 `ChangeStack` 推送至上游 `verset/stack/<stack_id>` 分支，并经标准库 `net/http` 调用上游 API（支持 `github`、`gitlab`、`forgejo`、`gitea`，可选自定义 `mirror_remote_api_base`）创建或更新 PR/MR 及可选 Commit Status。
 
 ---
 

@@ -16,8 +16,8 @@
 1. **四元一体原生建模**：在关系型元数据层原生绑定 `Intent/Spec`（意图与 Plan Gate）、`ChangeStack/Change`（Jujutsu 恒定 `jj_change_id` 与不可变 Revision）、`AgentRun`（OTel GenAI / Agent Trace 轨迹索引）与 `VerificationBundle`（绑定 `(change_id, tree_sha)` 的可复现验证证据包），并维护 `ContextIndex`（`context_snapshots`）与不可篡改审计流（`audit_events`）。
 2. **极简百 MB 单机起步 + 无方言锁死**：单节点默认使用纯 Go 嵌入式 SQLite WAL 模式（目标空载控制面常驻内存 `< 512 MB`，`1–2 GB RAM` 宿主可稳态运行），同时通过标准 SQL 约束与 `internal/domain` 仓储接口隔离，保证 Phase 3 向 PostgreSQL 平滑演进。
 3. **人机联合身份与防死锁隔离**：在表结构与约束层面显式分离 `operator_id`（人类责任操作人）与 `agent_identity_id`（实际编写或审阅的代理实体），解决“个人调度 Agent 开 PR 无法自审”与“统一 Bot 账号丢失责任链”的双重悖论，同时从数据库约束、鉴权中间件与 Merge Gate SQL 三层阻断 Agent 越权自审与“致命三连（Lethal Trifecta）”污点扩散。
-4. **严格遵守 14 张规范表契约**：业务领域持久化严格收口于全部 **14 张规范表**（外加 `goose` 迁移器自动维护的运行时元数据表 `goose_db_version`），大体积轨迹流、验证日志、UI 截图与 `in-toto` 证明文件均外部存储于 `$VERSET_DATA_DIR/blobs/sha256/...` 内容寻址对象池，由 `agent_runs`、`verification_bundles` 与 `context_snapshots` 中的 `*_blob_sha256` 与 `artifacts_json` 字段承担关系型索引。
-5. **v0.1.5 / Phase 2 前瞻预留而不越界**：`intents` 与 `change_stacks` 间保留 `1:N` 外键及 `is_selected`、`rank` 字段（为 v0.1.5 Best-of-N 锦标赛裁决预留），`context_snapshots.index_kind` 预留 `scip_graph` / `zoekt_shard` 枚举，v0.1 前端与控制面严格克制，不引入 Phase 2 复杂多车道队列与集群编排表。
+4. **Schema v2（28 张规范表 = 14 张核心表 + 14 张单节点扩展表）**：Migration `00001_init_schema.sql` 定义 14 张核心协作表，Migration `00002_comprehensive_features.sql`（`schema_version=2`）在此基础上增量新增 14 张表与 3 张表扩展列，覆盖 Web 会话、组织/团队/仓库 RBAC、不可变 Release 与资产、出站 Webhook、站内通知、持久化 `Idempotency-Key` 与结构化 `Repo Memory`（外加 `goose` 自动维护的 `goose_db_version`）。大体积轨迹流、验证日志、UI 截图、`in-toto` DSSE 证明与 Release 资产均外部存储于 `$VERSET_DATA_DIR/blobs/sha256/...` 内容寻址对象池，由带宽限期的定时/CLI Blob GC 统一回收。
+5. **Best-of-N 与 Phase 2/3 前瞻演进**：`intents` 与 `change_stacks` 间 `1:N` 关联及 `is_selected`、`rank` 字段现已由 `SelectBestOfNStack` 与 Web 候选栈择优闭环驱动；`context_snapshots.index_kind` 仍保留 `scip_graph` / `zoekt_shard` 枚举供 Phase 2/3 扩展，同时不引入分布式多车道合并队列或跨节点调度表。
 
 ### 1.2 跨文档统一规范契约核对表
 
@@ -26,7 +26,7 @@
 | **主键格式** | UUIDv7 字符串（`TEXT PRIMARY KEY`） | RFC 9562 标准 36 字符小写连字符格式（`xxxxxxxx-xxxx-7xxx-yxxx-xxxxxxxxxxxx`），由 Go 应用层单调生成器生成，天然具备时间序与 SQLite B-Tree 追加写友好性 |
 | **Jujutsu Change ID** | `jj_change_id`（`TEXT`） | 32 字符小写 `k–z` 反向十六进制（Reverse-Hex，对应 16 字节熵），与 Git 40 位 `0–9a-f` SHA 完全正交不冲突 |
 | **时间戳格式** | ISO-8601 UTC（`TEXT`，RFC3339） | 固定微秒精度 UTC 格式 `YYYY-MM-DDTHH:MM:SS.ssssssZ`（Go `time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")`），保证字典序与时间序 100% 一致 |
-| **14 张规范表** | `users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events` | 全部落入第 3 节 SQLite WAL DDL（另仅允许 `goose` 自动创建 `goose_db_version`） |
+| **28 张规范表（Schema v2）** | **Core (`00001`, 14 张)**：`users`, `agent_identities`, `capability_tokens`, `repositories`, `intents`, `change_stacks`, `changes`, `change_revisions`, `review_decisions`, `review_comments`, `agent_runs`, `verification_bundles`, `context_snapshots`, `audit_events`<br>**Extended (`00002`, 14 张)**：`user_sessions`, `organizations`, `organization_members`, `teams`, `team_members`, `repository_collaborators`, `repository_teams`, `releases`, `release_assets`, `outbound_webhooks`, `webhook_deliveries`, `notifications`, `idempotency_records`, `repo_memory_entries` | `00001` 见第 3 节，`00002` 见第 3.2 节（另仅允许 `goose` 自动创建 `goose_db_version`） |
 | **`intents.status`** | `draft \| plan_pending \| plan_approved \| in_progress \| completed \| abandoned` | `CHECK (status IN (...))` 强制枚举 |
 | **`change_stacks.status`** | `open \| merging \| merged \| closed` | `CHECK (status IN (...))` 强制枚举 |
 | **`changes.conflict_state`** | `clean \| conflicted` | `CHECK (conflict_state IN (...))` 强制枚举 |
@@ -147,7 +147,7 @@ CREATE TABLE users (
     username             TEXT NOT NULL UNIQUE,
     email                TEXT NOT NULL UNIQUE,
     display_name         TEXT NOT NULL,
-    password_hash        TEXT,             -- Argon2id PHC 字符串；纯 SSH/外部认证可为空
+    password_hash        TEXT,             -- bcrypt (cost 10, golang.org/x/crypto/bcrypt)；纯 SSH/PAT 用户可为空
     role                 TEXT NOT NULL DEFAULT 'member'
                          CHECK (role IN ('admin', 'member', 'viewer')),
     is_active            INTEGER NOT NULL DEFAULT 1
@@ -752,6 +752,46 @@ END;
 | 堆栈内上下级（`changes.stack_id`、`change_revisions.change_id`、`review_comments.parent_comment_id`） | `ON DELETE CASCADE` | 子记录脱离父级后无独立存在意义 |
 | 审计日志与可选解绑关联（`audit_events.*`、`capability_tokens.intent_id`、`change_stacks.intent_id`、`changes.current_revision_id`、`changes.parent_change_id`、`agent_identities.owner_user_id`） | `ON DELETE SET NULL` | 删除仓库或撤销 Intent 后，`audit_events` 历史依然完整保留；注意 `trg_audit_events_no_content_update` 触发器显式豁免外键置空更新，避免阻断正常级联 |
 
+### 3.2 Migration `00002_comprehensive_features.sql`（Schema v2：新增 14 张表与扩展列）
+
+实际迁移脚本位于 `internal/store/sqlite/migrations/00002_comprehensive_features.sql`（`goose` `schema_version = 2`），在保持 `00001` 全部 14 张核心表完全向后兼容的前提下，增量扩展单节点完整能力：
+
+#### 1) 新增 14 张扩展表（Tables 15–28）
+
+| 序号 | 表名 | 主键 / 唯一约束 | 核心列与外键/检查约束 | 业务职责 |
+| :---: | :--- | :--- | :--- | :--- |
+| 15 | `user_sessions` | `session_id` (`TEXT PK`), `UNIQUE(token_hash)` | `user_id -> users(id) CASCADE`, `csrf_token`, `user_agent`, `ip_addr`, `expires_at`, `revoked_at` | Web 浏览器 `HttpOnly` Cookie 登录会话与 `X-CSRF-Token` 绑定 |
+| 16 | `organizations` | `org_id` (`TEXT PK`), `UNIQUE(slug)` | `display_name`, `description`, `policy_json`, `created_by_user_id -> users(id)` | 多人协作组织命名空间与组织级默认策略 |
+| 17 | `organization_members` | `PK(org_id, user_id)` | `org_id CASCADE`, `user_id CASCADE`, `role IN ('owner','maintainer','member')` | 组织成员角色关系 |
+| 18 | `teams` | `team_id` (`TEXT PK`), `UNIQUE(org_id, slug)` | `org_id CASCADE`, `name`, `parent_team_id -> teams(team_id) SET NULL` | 支持父子层级继承的组织团队 |
+| 19 | `team_members` | `PK(team_id, user_id)` | `team_id CASCADE`, `user_id CASCADE`, `role IN ('maintainer','member')` | 团队成员与维护者归属 |
+| 20 | `repository_collaborators` | `PK(repo_id, user_id)` | `repo_id CASCADE`, `user_id CASCADE`, `permission IN ('read','triage','write','maintain','admin')` | 仓库直接协作者权限授予 |
+| 21 | `repository_teams` | `PK(repo_id, team_id)` | `repo_id CASCADE`, `team_id CASCADE`, `permission IN ('read','triage','write','maintain','admin')` | 仓库按团队（含祖先团队继承）授予的 RBAC 权限 |
+| 22 | `releases` | `release_id` (`TEXT PK`), `UNIQUE(repo_id, tag_name)` | `repo_id CASCADE`, `target_commitish`, `name`, `body_markdown`, `is_draft`, `is_prerelease`, `is_immutable`, `attestation_blob_sha256`, `created_by_user_id -> users(id)`, `published_at` | 仓库版本发布与单向不可变锁定（关联 Ed25519 DSSE 签章 Blob） |
+| 23 | `release_assets` | `asset_id` (`TEXT PK`), `UNIQUE(release_id, name)` | `release_id CASCADE`, `repo_id CASCADE`, `content_type`, `size_bytes >= 0`, `blob_sha256`, `download_count >= 0` | 内容寻址 Release 二进制附件与下载计数 |
+| 24 | `outbound_webhooks` | `webhook_id` (`TEXT PK`) | `repo_id CASCADE`, `url`, `secret`, `events_json`, `is_active`, `created_by_user_id -> users(id)` | 仓库级出站事件 Webhook 订阅配置 |
+| 25 | `webhook_deliveries` | `delivery_id` (`TEXT PK`) | `webhook_id CASCADE`, `repo_id CASCADE`, `event_type`, `payload_json`, `status_code`, `response_body`, `attempt_count >= 1`, `delivered_at`, `error_message` | 出站 Webhook 投递流水、重试计数与重投来源 |
+| 26 | `notifications` | `notification_id` (`TEXT PK`) | `user_id CASCADE`, `repo_id CASCADE`, `kind`, `title`, `body`, `target_type`, `target_id`, `is_read`, `read_at` | 人类站内通知收件箱（联动 SSE `notification.created`） |
+| 27 | `idempotency_records` | `cache_key` (`TEXT PK`) | `method`, `path`, `request_hash`, `status_code`, `content_type`, `response_body` (`BLOB`), `expires_at` | 跨进程重启持久化的 24h HTTP `Idempotency-Key` 响应缓存 |
+| 28 | `repo_memory_entries` | `memory_id` (`TEXT PK`), `UNIQUE(repo_id, key)` | `repo_id CASCADE`, `category` (默认 `'general'`), `content`, `source_run_id`, `updated_by` | 仓库级结构化持久知识条目（供 MCP `repo-memory` 与 REST `/memory` 读写） |
+
+#### 2) 对 `00001` 既有表的增量扩展列（`ALTER TABLE ADD COLUMN`）与索引
+
+- **`repositories`**（+6 列 + 索引 `idx_repositories_org_id`）：
+  - `org_id TEXT REFERENCES organizations(org_id) ON DELETE SET NULL`
+  - `mirror_provider TEXT NOT NULL DEFAULT ''`
+  - `mirror_upstream_trunk_branch TEXT NOT NULL DEFAULT ''`
+  - `mirror_webhook_secret_ref TEXT NOT NULL DEFAULT ''`
+  - `mirror_bidirectional INTEGER NOT NULL DEFAULT 0 CHECK (mirror_bidirectional IN (0, 1))`
+  - `mirror_remote_api_base TEXT NOT NULL DEFAULT ''`
+- **`review_comments`**（+2 列）：
+  - `suggested_patch TEXT NOT NULL DEFAULT ''`（行内建议补丁统一 Diff）
+  - `suggestion_applied_rev_id TEXT NOT NULL DEFAULT ''`（一键应用建议后关联的 `change_revisions.id`）
+- **`verification_bundles`**（+3 列 + 索引 `idx_verification_bundles_token_status`、`idx_verification_bundles_repo_status`）：
+  - `triggered_by_token_id TEXT REFERENCES capability_tokens(id) ON DELETE SET NULL`（支撑 `max_concurrent_sandboxes` 与单 Token 配额实时统计）
+  - `diagnostics_json TEXT NOT NULL DEFAULT '[]'`（SARIF 2.1.0 解析后的结构化诊断注释数组）
+  - `coverage_report_json TEXT NOT NULL DEFAULT '{}'`（Cobertura XML 解析后的逐文件/汇总覆盖率报告）
+
 ---
 
 ## 4. PostgreSQL 平滑迁移兼容说明与无方言锁死约定
@@ -1073,15 +1113,12 @@ ORDER BY c.position ASC;
 
 ## 7. 前瞻预留、`$VERSET_DATA_DIR` 存储布局与 `goose` 迁移策略
 
-### 7.1 v0.1.5 Best-of-N 多候选比选前瞻预留
-
-遵循 Phase 1 范围收敛决策（v0.1 不交付前端 Best-of-N 横向裁决面板，但数据层一次性到位避免后期拆表重迁）：
+### 7.1 Best-of-N 多候选栈择优模型（已落地）
 
 * **关系结构**：`intents (1) <---> (N) change_stacks`（`change_stacks.intent_id` 为非唯一外键）。
-* **核心预留字段**：
-  * `change_stacks.is_selected`（`INTEGER NOT NULL DEFAULT 1 CHECK (is_selected IN (0, 1))`）：v0.1 单候选模式下所有栈默认置 `1`；在 v0.1.5 激活 Best-of-N 并行探索时，由编排器批量生成 $N$ 个 `is_selected = 0` 的候选栈，待人类在仲裁台点击「择优采纳」后将唯一胜出栈置 `is_selected = 1`，其余落选栈流转为 `status = 'closed'`（但保留其 `agent_runs` 与 `verification_bundles` 供历史 Eval 回溯）。
-  * `change_stacks.rank`（`INTEGER NULL CHECK (rank IS NULL OR rank >= 1)`）：v0.1 默认 `NULL`；v0.1.5 用于记录基于验证通过率、覆盖率增量与变更体量的排序名次。
-* **v0.1.5 零改表查询示例**：利用索引 `idx_change_stacks_intent_rank` 即可单次查询拉取某 `Intent` 下全部候选栈的最新验证聚合指标：
+* **核心字段与操作闭环**：
+  * `change_stacks.is_selected`（`INTEGER NOT NULL DEFAULT 1 CHECK (is_selected IN (0, 1))`）与 `change_stacks.rank`（`INTEGER NULL CHECK (rank IS NULL OR rank >= 1)`）现已通过 `sqlite.Store.SelectBestOfNStack`、`hitl.Service.SelectBestOfNStack`、`POST /api/v1/repositories/{owner}/{repo}/stacks/{stack_id}/select`、CLI `verset stack select` 及 Web UI **Change Stacks / Intents** 面板的候选横幅与胜出者选择器完整闭环；选中胜出栈时记录 `audit_events(stack.best_of_n_selected)` 并发射 `stack.best_of_n_selected` 实时事件。
+* **零改表聚合查询示例**：利用索引 `idx_change_stacks_intent_rank` 即可单次查询拉取某 `Intent` 下全部候选栈的最新验证聚合指标：
   ```sql
   SELECT cs.id, cs.sequence_no, cs.title, cs.is_selected, cs.rank,
          COUNT(c.id) AS change_count,
@@ -1100,19 +1137,21 @@ ORDER BY c.position ASC;
 ```text
 $VERSET_DATA_DIR/
 ├── db/
-│   ├── verset.db                   # SQLite 主库（14 张规范表 + goose_db_version）
+│   ├── verset.db                   # SQLite 主库（Schema v2：28 张规范表 + goose_db_version）
 │   ├── verset.db-wal               # WAL 预写日志（由 SQLite 引擎自动管理）
 │   └── verset.db-shm               # WAL 共享内存索引
+├── keys/
+│   └── attestation_ed25519.pem     # Ed25519 PKCS8 签章私钥（0600，供 in-toto DSSE v1 证明使用，可由 VERSET_ATTESTATION_KEY_PATH 覆写）
 ├── repos/
 │   └── <repo_id>/                  # 对应 repositories.storage_rel_path = "repos/<repo_id>"
 │       ├── repo.git/               # 标准 Git Bare 仓库（objects/, refs/, HEAD, hooks/）
-│       ├── .jj/                    # Jujutsu 引擎目录（通过 jj git init --git-repo 关联 repo.git）
+│       ├── jj/.jj/                 # 非 colocated Jujutsu 引擎目录（通过 jj git init --git-repo 关联 repo.git）
 │       └── .repo.lock              # OS advisory flock 文件，与进程内 sync.Mutex 协同保障零竞态
 ├── blobs/
 │   └── sha256/
 │       └── <ab>/                   # 摘要前 2 位十六进制分片目录 (00..ff)，防止单目录 inode 过载
 │           └── <cd>/               # 摘要第 3–4 位十六进制分片目录 (00..ff)
-│               └── <full_64_hex>   # 不可变内容寻址原始字节或 zstd 压缩流（无扩展名）
+│               └── <full_64_hex>   # 不可变内容寻址原始字节（轨迹/日志/产物/DSSE 证明/Release 资产）
 ├── tmp/
 │   ├── uploads/                    # Blob 流式写入暂存文件（写完校验 SHA-256 后原子 rename 入 blobs/）
 │   └── workspaces/                 # 临时只读检出 / 沙箱挂载工作区（任务结束即销毁）
@@ -1143,8 +1182,11 @@ $VERSET_DATA_DIR/
    * 流式写入 `$VERSET_DATA_DIR/tmp/uploads/<uuidv7>.part` 并同步计算 `sha256`；
    * 执行 `file.Sync()` 刷盘；
    * 若目标路径 `$VERSET_DATA_DIR/blobs/sha256/<aa>/<bb>/<sha256>` 已存在（内容去重命中），删除临时文件直接返回既有摘要；否则创建分片目录并执行 POSIX 原子 `os.Rename` 落位（不可变对象永不覆写）。
-3. **无第 15 张表的 Blob 引用索引与垃圾回收 (GC)**：
-   * 利用建表脚本中的局部索引 `idx_agent_runs_trajectory_blob`、`idx_verification_bundles_stdout_blob`、`idx_verification_bundles_attest_blob` 与 `idx_context_snapshots_blob`，后台维护命令 `verset gc blobs`（默认仅回收 `mtime` 超过 `24 小时` 宽限期的孤立文件，防止并发写入尚未提交数据库事务的在途 Blob 被误删）通过以下标准 SQL 扫描全部活跃引用集合：
+3. **活跃 Blob 引用集合与垃圾回收（定时后台 GC + CLI `verset gc blobs`）**：
+   * `sqlite.Store.ReferencedBlobDigests` 覆盖全部引用来源（`agent_runs.trajectory_blob_sha256`、`verification_bundles.{stdout,stderr,attestation}_blob_sha256`、`verification_bundles.artifacts_json[*].blob_sha256`、`context_snapshots.snapshot_blob_sha256`，以及 Schema v2 新增的 **`release_assets.blob_sha256`** 与 **`releases.attestation_blob_sha256`**），确保活跃 Release 附件与 DSSE 证明永不被误删。
+   * **两种触发方式**：
+     - **服务端后台定时 GC**：`verset serve` 按 `VERSET_BLOB_GC_INTERVAL_SEC`（默认 `3600` 秒，`0` 禁用）周期调用 `BlobStore.GCUnreferencedBlobs`，仅回收 `mtime` 早于 `VERSET_BLOB_GC_GRACE_SEC`（默认 `3600` 秒）的未引用文件，并在优雅停机时干净退出。
+     - **运维 CLI 手动回收**：`verset gc blobs [--grace-sec 3600] [--dry-run] [--json]`，支持空跑预览并输出 `scanned`、`unreferenced`、`eligible`、`deleted`、`bytes_reclaimed`。
 
 ```sql
 -- SQLite 版活跃 Blob SHA-256 索引查询（用于与磁盘 blobs/sha256/* 比对差集）
@@ -1182,6 +1224,18 @@ SELECT DISTINCT sha256 FROM (
     SELECT snapshot_blob_sha256 AS sha256
     FROM context_snapshots
     WHERE snapshot_blob_sha256 IS NOT NULL
+
+    UNION ALL
+
+    SELECT blob_sha256 AS sha256
+    FROM release_assets
+    WHERE blob_sha256 IS NOT NULL AND blob_sha256 != ''
+
+    UNION ALL
+
+    SELECT attestation_blob_sha256 AS sha256
+    FROM releases
+    WHERE attestation_blob_sha256 IS NOT NULL AND attestation_blob_sha256 != ''
 );
 ```
 *(PostgreSQL 迁移兼容注：第 5 分支替换为 `SELECT elem->>'blob_sha256' AS sha256 FROM verification_bundles vb, jsonb_array_elements(vb.artifacts_json) elem WHERE elem->>'blob_sha256' IS NOT NULL`。)*

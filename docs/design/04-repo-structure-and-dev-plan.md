@@ -36,39 +36,40 @@
 
 ## 2. 规范代码仓库目录布局与容器打包
 
-### 2.1 仓库目录树（严格对齐 14 个规范包路径）
+### 2.1 仓库目录树（对齐当前 15 个规范包路径）
 
 ```text
 verset/                                     # Verset 仓库根目录
 ├── cmd/
-│   └── verset/                             # [规范包] 主入口、CLI 子命令（serve / migrate / token / mirror）
+│   └── verset/                             # [规范包] 主入口与全量 CLI 子命令（serve / migrate / repo / mirror / token / user / ssh-key / gc / mcp / stack / intent / verify / release / internal-hook）
 │       └── main.go
 ├── internal/
-│   ├── config/                             # [规范包] 环境变量、YAML/TOML 配置加载与校验
-│   ├── domain/                             # [规范包] 14 张表对应的纯领域结构体、规范枚举值与状态机校验
+│   ├── config/                             # [规范包] 22 个核心 VERSET_* 环境变量解析与校验（+ server.go 可选 VERSET_PPROF_ADDR）
+│   ├── domain/                             # [规范包] Schema v2（28 张表）领域结构体、RBAC 权限枚举、16 个扩展仓储接口与状态机校验
 │   ├── store/
-│   │   └── sqlite/                         # [规范包] SQLite WAL 连接池、goose 迁移、14 张表 Repository 实现
-│   │       ├── migrations/                 # 内嵌 SQL 迁移脚本（00001_init_schema.sql ...）
+│   │   └── sqlite/                         # [规范包] SQLite WAL 连接池、goose 迁移（00001 + 00002）、28 张表实现与 Blob 存储/GC
+│   │       ├── migrations/                 # 内嵌 SQL 迁移脚本（00001_init_schema.sql, 00002_comprehensive_features.sql）
 │   │       └── ...
-│   ├── auth/                               # [规范包] 用户会话、agent_identities、vsc_/vsp_ 令牌签发/校验/path_globs/taint
+│   ├── auth/                               # [规范包] bcrypt 密码与 Cookie 会话/CSRF、仓库 RBAC、vsc_/vsp_ 令牌、成本/并发沙箱配额、读路径守卫与密钥扫描器
+│   ├── events/                             # [规范包] 实时 SSE Pub/Sub Broker、SSRF 加固出站 Webhook 投递/重试与站内通知服务
 │   ├── vcs/
-│   │   ├── gitgw/                          # [规范包] Git SSH (x/crypto/ssh) + Smart HTTP (/{owner}/{repo}.git) + pre/post-receive
-│   │   ├── jjengine/                       # [规范包] 仓库级写互斥锁 (Mutex+flock) + jj git init --git-repo / import / export
-│   │   └── mirror/                         # [规范包] 上游 GitHub/GitLab/Forgejo Mirror 拉取 (refs/mirrors/upstream/*)
+│   │   ├── gitgw/                          # [规范包] Git SSH + Smart HTTP、仓库级 RBAC 与隔离区 Hook（path_globs、密钥扫描、不可变标签保护）
+│   │   ├── jjengine/                       # [规范包] 仓库级写互斥锁 (Mutex+flock)、jj 并发引擎、代码浏览/Blame/Compare/Archive、显式 Rebase 与 CODEOWNERS
+│   │   └── mirror/                         # [规范包] 上游 Git Mirror 拉取 (refs/mirrors/upstream/*) 与 Opt-in 双向回写（GitHub/GitLab/Forgejo/Gitea）
 │   ├── context/
-│   │   └── repomap/                        # [规范包] Pure-Go SymbolExtractor (go/ast+状态机)、Token 压缩 (1k-2k) 与 context_snapshots
-│   ├── mcp/                                # [规范包] Streamable HTTP /mcp 网关、Resources/Tools 注册与污点拦截器
-│   ├── api/                                # [规范包] chi v5 路由、/api/v1/* REST 控制器、Audit 中间件
-│   ├── verify/                             # [规范包] SandboxProvider 抽象 + rootless_container / dagger / external_webhook 适配
-│   └── hitl/                               # [规范包] Intent Plan Gate 流转、Review Decision 防自审逻辑、安全合入编排
-├── web/                                    # [规范包] SvelteKit 2 (Svelte 5) + Tailwind 3 + Vite 7 前端工程与 Go embed 包装
+│   │   └── repomap/                        # [规范包] Pure-Go SymbolExtractor、read_deny_path_globs 过滤、词法检索与 Repo Memory 服务
+│   ├── mcp/                                # [规范包] Streamable HTTP /mcp + stdio 网关、8 Resources / 14 Tools / 3 Prompts、Mcp-Name 校验与污点/配额拦截
+│   ├── api/                                # [规范包] chi v5 路由、全量 /api/v1/* REST 控制器、持久化 Idempotency-Key、Prometheus /metrics、OpenAPI 3.1 与 SSE
+│   ├── verify/                             # [规范包] SandboxProvider、SSRF 加固 allowlist_proxy、Ed25519 in-toto DSSE v1 签章与 SARIF/Cobertura 解析
+│   └── hitl/                               # [规范包] HITL-1 Plan Gate、Stack 生命周期/Rebase/Best-of-N、Suggested Changes、DSSE/CODEOWNERS 合并门禁与事件发射
+├── web/                                    # [规范包] SvelteKit 2 (Svelte 5) + Tailwind 3 + Vite 7 6 标签工作台（//go:embed all:build）
 │   ├── embed.go                            # //go:embed all:build 对外暴露 fs.FS 与 SPA Handler
 │   ├── scripts/audit-npm-licenses.mjs      # ADR-004 NPM 全依赖树 Permissive 门禁脚本
 │   ├── package.json
 │   └── src/
 ├── deploy/
-│   ├── compose.yaml                        # 单机一键启动（verset + 命名卷 + 可选沙箱配置说明）
-│   ├── verset.env.example                  # 12 个规范 VERSET_* 环境变量与可选 VERSET_PPROF_ADDR 样例
+│   ├── compose.yaml                        # 单机一键启动（verset + 命名卷 + 资源配额）
+│   ├── verset.env.example                  # 全部 23 个规范 VERSET_* 服务端环境变量样例
 │   ├── verset.example.yaml                 # 结构化配置参考样例（逐项映射至 VERSET_* 环境变量）
 │   └── systemd/verset.service              # 裸机部署加固版 Systemd 单元模板
 ├── scripts/
@@ -92,24 +93,37 @@ verset/                                     # Verset 仓库根目录
    * **基础镜像选用 `debian:trixie-slim` 而非 `debian:bookworm-slim` 或 Alpine 的工程原因**：`internal/vcs/jjengine`（`ResolveBinaries`）启动时**强制校验系统 `git >= 2.42.0`**；而 `debian:bookworm-slim` 官方源仅内置 **`git 2.39.5`**，会导致启动校验直接失败。`debian:trixie-slim` 原生提供 **`git >= 2.47`**，同时保持 glibc 环境稳定性（兼容常规外部工具及经 `scripts/fetch-jj-binary.sh` SHA-256 校验安装的静态 `jj v0.48.0`），内置 `ca-certificates`、`curl`、`git`、`openssh-client` 与 `tini` 后镜像仍保持精简。
    * **必须在 `VOLUME ["/var/lib/verset"]` 之前**创建非 Root 用户与组 `verset`（UID/GID `10001`）并授权 `/var/lib/verset`，设置 `ENV VERSET_DATA_DIR=/var/lib/verset`，通过 `tini` 启动 `verset serve`，并配置 `HEALTHCHECK` 探活 `http://127.0.0.1:8080/api/v1/healthz`。
 
-### 2.3 核心环境变量与配置规范（`internal/config`）
+### 2.3 核心环境变量与配置规范（全部 23 个服务端 `VERSET_*` 环境变量）
+
+完整模板见 [deploy/verset.env.example](../../deploy/verset.env.example)，与 `internal/config/config.go`（22 项）及 `cmd/verset/server.go`（可选 `VERSET_PPROF_ADDR`）严格一致：
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `VERSET_DATA_DIR` | `/var/lib/verset` | **规范根目录**：存放 `db/verset.db`（SQLite WAL）、`repos/<repo_id>/`、`blobs/`、`tmp/` 与 `backups/` |
-| `VERSET_HTTP_ADDR` | `:8080` | HTTP 服务监听地址（承载 Web UI、`/api/v1/...`、`/{owner}/{repo}.git/...` 与 `/mcp`） |
+| `VERSET_DATA_DIR` | `/var/lib/verset` | **规范根目录**：存放 `db/verset.db`（SQLite WAL）、`repos/<repo_id>/`、`blobs/sha256/`、`keys/`、`tmp/` 与 `backups/` |
+| `VERSET_HTTP_ADDR` | `:8080` | HTTP 服务监听地址（承载 Web UI、`/api/v1/...`、`/{owner}/{repo}.git/...`、`/mcp` 与 `/metrics`） |
 | `VERSET_SSH_ADDR` | `:2222` | Git SSH 监听地址 |
-| `VERSET_BASE_URL` | `http://localhost:8080` | 外部可访问基地址（生成 Clone URL 与 MCP 资源 URI） |
-| `VERSET_JJ_BIN` | `jj` | `jj` 可执行文件路径（启动时强制检查版本 `>= 0.48`） |
-| `VERSET_GIT_BIN` | `git` | `git` 可执行文件路径 |
-| `VERSET_SQLITE_BUSY_TIMEOUT_MS` | `5000` | SQLite WAL 写锁忙等待超时（毫秒） |
+| `VERSET_BASE_URL` | `http://localhost:8080` | 外部可访问基地址（生成 Clone URL、验证回调 URL、HITL 链接与 Origin 防重绑定校验） |
+| `VERSET_JJ_BIN` | `jj` | `jj` 可执行文件路径（启动时强制检查版本 `>= 0.48.0`） |
+| `VERSET_GIT_BIN` | `git` | `git` 可执行文件路径（启动时强制检查版本 `>= 2.42.0`） |
+| `VERSET_SQLITE_BUSY_TIMEOUT_MS` | `5000` | SQLite WAL 写锁忙等待超时（毫秒，`>= 100`） |
 | `VERSET_REPOMAP_MAX_TOKENS` | `1500` | Repo Map 默认压缩 Token 上限（合法范围 `256–2048`，硬上限 `2048`） |
 | `VERSET_VERIFY_RUNNER` | `external_webhook` | 默认验证器适配器：`rootless_container \| dagger \| external_webhook` |
 | `VERSET_VERIFY_EGRESS_POLICY` | `deny_all` | 本地适配器默认网络出站策略（`deny_all \| allowlist`） |
-| `VERSET_MIRROR_DEFAULT_INTERVAL` | `15m` | 上游 Mirror 默认同步轮询周期（支持 `0` 关闭定时仅手动/Webhook 触发） |
+| `VERSET_VERIFY_EGRESS_ALLOWLIST` | *(空)* | 逗号分隔的出口白名单主机/端口（仅在 `VERSET_VERIFY_EGRESS_POLICY=allowlist` 且会话非污点时经 `allowlist_proxy` 放行） |
+| `VERSET_VERIFY_WEBHOOK_URL` | *(空)* | 外部验证 Webhook 目标 URL（非空时强制校验 `http`/`https`） |
+| `VERSET_VERIFY_WEBHOOK_SECRET` | *(空)* | 外部验证 Webhook 出站签章与回调 HMAC-SHA256 共享密钥 |
+| `VERSET_MIRROR_DEFAULT_INTERVAL` | `15m` | 上游 Mirror 默认同步轮询周期（`0` 关闭定时轮询，仅手动/Webhook 触发） |
+| `VERSET_MIRROR_PUSH_ENABLED` | `false` | Opt-in 双向镜像回写总开关（默认关闭；需与仓库 `mirror_bidirectional=true` 同时开启） |
+| `VERSET_SECRET_SCAN_ENABLED` | `true` | 全局推送隔离区密钥扫描默认开关（`true \| false`，可按仓策略覆写） |
+| `VERSET_SESSION_SECRET` | *(随机生成)* | Web 会话/Cookie 签名密钥（未设置时在启动阶段生成临时随机密钥） |
+| `VERSET_SESSION_TTL_SEC` | `86400` | Web 登录会话生存周期（秒，`> 0`，默认 24 小时） |
+| `VERSET_ATTESTATION_KEY_PATH` | `$VERSET_DATA_DIR/keys/attestation_ed25519.pem` | Ed25519 PKCS8 PEM 签章私钥路径（用于 `in-toto` DSSE v1 验证包与不可变 Release 证明，缺失时自动生成 `0600` 文件） |
+| `VERSET_BLOB_GC_INTERVAL_SEC` | `3600` | 后台无引用 Blob 垃圾回收周期（秒，`>= 0`，`0` 禁用定时回收） |
+| `VERSET_BLOB_GC_GRACE_SEC` | `3600` | Blob 回收前最小宽限保留时间（秒，`>= 0`） |
 | `VERSET_LOG_LEVEL` | `info` | 结构化 JSON 日志级别（`debug \| info \| warn \| error`） |
+| `VERSET_PPROF_ADDR` | *(空 / 禁用)* | 可选只读 `net/http/pprof` 诊断监听地址；强制仅允许环回地址（`127.0.0.1:<port>`、`[::1]:<port>`、`localhost:<port>`），非环回地址启动即拒绝 |
 
-> **可选诊断变量（`cmd/verset`）**：`VERSET_PPROF_ADDR`（默认空 = 完全关闭）支持按需开启只读 `net/http/pprof` 诊断端口；启用时服务端强制校验仅可绑定环回地址（`127.0.0.1:<port>`、`[::1]:<port>` 或 `localhost:<port>`），非环回地址（如 `0.0.0.0:6060`）将在启动阶段被直接拒绝。
+> **CLI 客户端环境变量**：`verset stack|intent|verify|release` 使用 `VERSET_API_URL`（默认 `http://127.0.0.1:8080`）与 `VERSET_TOKEN`（`vsp_*` / `vsc_*`）；`verset mcp stdio` 默认读取 `VERSET_MCP_TOKEN`（`vsc_*`）。
 
 ---
 
@@ -174,3 +188,17 @@ verset/                                     # Verset 仓库根目录
   1. 两条黄金路径在最终生产容器镜像中 **连续 5 次全自动 E2E 零故障通过**；
   2. 内存基线达标（空闲 RSS < 512 MB，受限 1–2 GB RAM 容器稳定通过全部负载测试）；
   3. 生成带 `Apache-2.0` `LICENSE` 与完整第三方许可证声明的 v0.1 候选发行产物。
+
+---
+
+## 4. Waves 1–5 单节点全功能交付与实测验收基线
+
+在 M1–M5 基础交付之上，Waves 1–5 已将 Verset 单节点控制面升级至完整的零信任代码托管与人机协作平台，并通过全量自动化验证：
+
+- **测试与构建全绿**：全仓 **15 个 Go 包 / 152 项顶层测试套件**在 `go test -count=1 -race ./...` 下零竞态通过；`go vet ./...`、`CGO_ENABLED=0 go build ./cmd/verset`、`(cd web && npm run check && npm run build)`、`npx --yes @google/design.md lint DESIGN.md` 与 `./scripts/license-audit.sh`（25 个 Go 模块 + 169 个 NPM 包，0 违禁许可证）全部通过。
+- **6 标签嵌入式 Web 工作台**：`Code`、`Change Stacks`、`Intents & Plan Gate`、`Releases & Tags`、`Settings & Access`、`Audit Ledger`，集成 Cookie 会话/CSRF + PAT 双鉴权、SSE 实时事件流与通知抽屉、Unified/Split Diff 与 Structural Outline、Suggested Changes、SARIF/Cobertura 证据卡片、DSSE 验签与 CSV/JSON 审计导出。
+- **容器实测基线（`./scripts/e2e-container.sh`，`debian:trixie-slim`，`--memory=1536m --cpus=2`）**：
+  - 健康检查：`status=ok`、`schema_version=2`、`sqlite_wal=wal`、`git_version=2.47.3`、`jj_version=0.48.0`；
+  - 端到端回归：5/5 轮双黄金路径 + Lethal Trifecta 污点阻断通过；45s 并发混合负载（`7,535` 次 HTTP/MCP 请求 + `79` 次 Git Push）`0` 错误、无 `SQLITE_BUSY`；
+  - 资源水位：空闲常驻内存 **`23 MiB`**（`< 128 MiB` 目标），混合负载峰值 **`36 MiB`**（`< 512 MiB` 上限），Goroutine 稳定在 `13–17`。
+- **明确延后至 Phase 2 / 3 的演进项**：裸金属 Firecracker / Kata MicroVM 调度、PostgreSQL HA、S3/MinIO 对象存储、SSO/OIDC/SAML/SCIM、Git LFS、SCIP/Zoekt 分布式索引、投机式多车道合并队列、Difftastic AST 语义 Diff 与 A2A v1.0 联邦。
