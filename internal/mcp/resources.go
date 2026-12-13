@@ -15,6 +15,7 @@ import (
 
 	"github.com/lska367/verset/internal/auth"
 	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/context/repomap"
 	"github.com/lska367/verset/internal/domain"
 	"github.com/lska367/verset/internal/vcs/jjengine"
 )
@@ -27,6 +28,7 @@ const (
 	tmplStackDetail   = "verset://repo/{owner}/{repo}/stack/{stack_id}"
 	tmplChangeDiff    = "verset://repo/{owner}/{repo}/change/{jj_change_id}/diff{?revision_id,max_tokens}"
 	tmplExternalCtx   = "verset://repo/{owner}/{repo}/external/{source_kind}/{external_id}"
+	tmplRepoMemory    = "verset://repo/{owner}/{repo}/memory{?max_tokens,category}"
 )
 
 func (s *Service) registerResources(srv *sdkmcp.Server) {
@@ -85,6 +87,14 @@ func (s *Service) registerResources(srv *sdkmcp.Server) {
 		URITemplate: tmplExternalCtx,
 		MIMEType:    "application/json",
 	}, s.handleExternalResource)
+
+	srv.AddResourceTemplate(&sdkmcp.ResourceTemplate{
+		Name:        "repo-memory",
+		Title:       "Repository Persistent Memory Summary",
+		Description: "Returns bounded Markdown summary of structured persistent repo_memory entries for this repository.",
+		URITemplate: tmplRepoMemory,
+		MIMEType:    "text/markdown",
+	}, s.handleRepoMemoryResource)
 }
 
 func (s *Service) handleSessionContextResource(ctx context.Context, req *sdkmcp.ReadResourceRequest) (*sdkmcp.ReadResourceResult, error) {
@@ -123,16 +133,38 @@ func (s *Service) handleAgentsMDResource(ctx context.Context, req *sdkmcp.ReadRe
 		}
 	}
 
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, mapDomainErr(err)
+	}
+	if subpath != "" && repomap.IsReadPathDenied(subpath, policy.ReadDenyPathGlobs) {
+		return nil, newMCPError(CodePathScopeDenied, "PATH_SCOPE_DENIED",
+			fmt.Sprintf("subpath %q is blocked by repository read_deny_path_globs", subpath), nil)
+	}
+	if subpath == "" && repomap.IsReadPathDenied("AGENTS.md", policy.ReadDenyPathGlobs) {
+		return nil, newMCPError(CodePathScopeDenied, "PATH_SCOPE_DENIED",
+			"AGENTS.md is blocked by repository read_deny_path_globs", nil)
+	}
+
 	var content string
 	tier := TrustTierTrustedLocal
 	truncated := false
 	if s.context != nil {
-		res, err := s.context.ReadAgentsMD(ctx, repo.ID, repo.DefaultBranch, subpath, 4096)
+		var res *AgentsMDResult
+		if denyProv, ok := s.context.(AgentsMDWithDenyProvider); ok {
+			res, err = denyProv.ReadAgentsMDWithDeny(ctx, repo.ID, repo.DefaultBranch, subpath, 4096, policy.ReadDenyPathGlobs)
+		} else {
+			res, err = s.context.ReadAgentsMD(ctx, repo.ID, repo.DefaultBranch, subpath, 4096)
+		}
 		if err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
 				return nil, sdkmcp.ResourceNotFoundError(req.Params.URI)
 			}
 			return nil, mapDomainErr(err)
+		}
+		if res.Path != "" && repomap.IsReadPathDenied(res.Path, policy.ReadDenyPathGlobs) {
+			return nil, newMCPError(CodePathScopeDenied, "PATH_SCOPE_DENIED",
+				fmt.Sprintf("%s is blocked by repository read_deny_path_globs", res.Path), nil)
 		}
 		content = res.Content
 		if res.TrustTier == TrustTierUntrustedExternal {
@@ -178,15 +210,22 @@ func (s *Service) handleRepoMapResource(ctx context.Context, req *sdkmcp.ReadRes
 	maxTokens := clampInt(parseOptionalInt(q.Get("max_tokens"), s.cfg.RepoMapMaxTokens), config.MinRepoMapMaxTokens, config.MaxRepoMapMaxTokens)
 	focusPaths := splitCSV(q.Get("focus_paths"), 20)
 
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, mapDomainErr(err)
+	}
+
 	res, err := s.context.GetRepoMap(ctx, RepoMapRequest{
-		RepoID:     repo.ID,
-		Ref:        ref,
-		FocusPaths: focusPaths,
-		MaxTokens:  maxTokens,
+		RepoID:            repo.ID,
+		Ref:               ref,
+		FocusPaths:        focusPaths,
+		MaxTokens:         maxTokens,
+		ReadDenyPathGlobs: policy.ReadDenyPathGlobs,
 	})
 	if err != nil {
 		return nil, mapDomainErr(err)
 	}
+	filterRepoMapResultDenied(res, policy.ReadDenyPathGlobs)
 	raw, _ := json.Marshal(res)
 	return singleResourceResult(req.Params.URI, "application/json", string(raw), TrustTierTrustedLocal, claims.IsTainted(), res.EstimatedTokens, res.Truncated), nil
 }
@@ -395,6 +434,36 @@ func (s *Service) handleExternalResource(ctx context.Context, req *sdkmcp.ReadRe
 	raw, _ := json.Marshal(extRes)
 	text, est, truncated := truncateToTokens(string(raw), 3072)
 	return singleResourceResult(req.Params.URI, "application/json", text, TrustTierUntrustedExternal, true, est, truncated), nil
+}
+
+func (s *Service) handleRepoMemoryResource(ctx context.Context, req *sdkmcp.ReadResourceRequest) (*sdkmcp.ReadResourceResult, error) {
+	u, parts, rpcErr := parseRepoResourceURI(req.Params.URI, 3)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	claims, _, rpcErr := s.requireFreshClaims(ctx, auth.ActionReadRepo, domain.ScopeReadRepo, "", "", "", nil)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	repo, rpcErr := s.verifyRepoSlugAccess(ctx, claims, parts[0], parts[1])
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	memStore, ok := s.store.(domain.RepoMemoryStore)
+	if !ok {
+		return nil, newMCPError(CodeInvalidParams, "MEMORY_UNAVAILABLE", "repository memory store not configured", nil)
+	}
+
+	q := u.Query()
+	maxTokens := clampInt(parseOptionalInt(q.Get("max_tokens"), repomap.DefaultMemorySummaryTokens), 64, 4096)
+	category := strings.TrimSpace(q.Get("category"))
+
+	memSvc := repomap.NewMemoryService(memStore)
+	summary, est, truncated, err := memSvc.RenderMemorySummaryDetailed(ctx, repo.ID, category, maxTokens)
+	if err != nil {
+		return nil, mapDomainErr(err)
+	}
+	return singleResourceResult(req.Params.URI, "text/markdown", summary, TrustTierTrustedLocal, claims.IsTainted(), est, truncated), nil
 }
 
 func (s *Service) taintOnUntrustedRead(ctx context.Context, claims *domain.TokenClaims, reason string) error {

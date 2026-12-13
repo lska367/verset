@@ -14,6 +14,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/context/repomap"
 	"github.com/lska367/verset/internal/domain"
 	"github.com/lska367/verset/internal/vcs/jjengine"
 )
@@ -88,6 +89,19 @@ func (s *Service) registerWriteTools(srv *sdkmcp.Server) {
 			OpenWorldHint:   boolPtr(false),
 		},
 	}, s.toolVerificationGet)
+
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name:        "repo_memory_put",
+		Title:       "Upsert Repository Persistent Memory Entry",
+		Description: "Creates or updates a structured persistent repo_memory entry keyed by (repo_id, key); requires write scope and blocks quarantined tokens.",
+		Annotations: &sdkmcp.ToolAnnotations{
+			Title:           "Upsert Repo Memory",
+			ReadOnlyHint:    false,
+			DestructiveHint: boolPtr(false),
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+		},
+	}, s.toolRepoMemoryPut)
 }
 
 // --- Tool 6: change_apply_patch ---
@@ -104,6 +118,8 @@ type ChangeApplyPatchInput struct {
 	StackID                *string       `json:"stack_id,omitempty" jsonschema:"Existing ChangeStack UUIDv7; omit to create a new stack"`
 	TargetJJChangeID       *string       `json:"target_jj_change_id,omitempty" jsonschema:"Existing jj_change_id to amend; omit to create a new child node"`
 	ParentJJChangeID       *string       `json:"parent_jj_change_id,omitempty" jsonschema:"Parent jj_change_id when appending a new child Change"`
+	InsertAfter            *string       `json:"insert_after,omitempty" jsonschema:"Optional jj_change_id after which to insert a new Change in the stack"`
+	InsertBefore           *string       `json:"insert_before,omitempty" jsonschema:"Optional jj_change_id before which to insert a new Change in the stack"`
 	ExpectedBaseRevisionID *string       `json:"expected_base_revision_id,omitempty" jsonschema:"Optional optimistic concurrency check on revision_id"`
 	Title                  *string       `json:"title,omitempty" jsonschema:"Commit/Change summary title (max 200 chars)"`
 	Description            *string       `json:"description,omitempty" jsonschema:"Detailed change description (max 4000 chars)"`
@@ -136,6 +152,22 @@ func (s *Service) toolChangeApplyPatch(ctx context.Context, _ *sdkmcp.CallToolRe
 		return nil, ChangeApplyPatchOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "description exceeds 4000 characters", nil)
 	}
 
+	insertAfter := trimOptPtr(in.InsertAfter)
+	insertBefore := trimOptPtr(in.InsertBefore)
+	targetJJ := trimOptPtr(in.TargetJJChangeID)
+	if insertAfter != nil && insertBefore != nil {
+		return nil, ChangeApplyPatchOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "insert_after and insert_before cannot both be set", nil)
+	}
+	if targetJJ != nil && (insertAfter != nil || insertBefore != nil) {
+		return nil, ChangeApplyPatchOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "target_jj_change_id cannot be combined with insert_after or insert_before", nil)
+	}
+	if insertAfter != nil && !domain.ValidateJJChangeID(*insertAfter) {
+		return nil, ChangeApplyPatchOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", fmt.Sprintf("invalid insert_after jj_change_id %q", *insertAfter), nil)
+	}
+	if insertBefore != nil && !domain.ValidateJJChangeID(*insertBefore) {
+		return nil, ChangeApplyPatchOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", fmt.Sprintf("invalid insert_before jj_change_id %q", *insertBefore), nil)
+	}
+
 	writePaths, engineOps, unifiedDiff, rpcErr := validateAndExtractPatchInputs(in)
 	if rpcErr != nil {
 		return nil, ChangeApplyPatchOutput{}, rpcErr
@@ -144,6 +176,9 @@ func (s *Service) toolChangeApplyPatch(ctx context.Context, _ *sdkmcp.CallToolRe
 	claims, repo, rpcErr := s.requireFreshClaims(ctx, auth.ActionWriteFiles, domain.ScopeWriteChanges, "", in.IntentID, "", writePaths)
 	if rpcErr != nil {
 		return nil, ChangeApplyPatchOutput{}, rpcErr
+	}
+	if quotaErr := s.enforceCostQuota(ctx, claims); quotaErr != nil {
+		return nil, ChangeApplyPatchOutput{}, quotaErr
 	}
 
 	intent, err := s.store.GetIntentByID(ctx, in.IntentID)
@@ -186,8 +221,10 @@ func (s *Service) toolChangeApplyPatch(ctx context.Context, _ *sdkmcp.CallToolRe
 		RepoID:                 repo.ID,
 		IntentID:               &intentID,
 		StackID:                trimOptPtr(in.StackID),
-		TargetJJChangeID:       trimOptPtr(in.TargetJJChangeID),
+		TargetJJChangeID:       targetJJ,
 		ParentJJChangeID:       trimOptPtr(in.ParentJJChangeID),
+		InsertAfterJJChangeID:  insertAfter,
+		InsertBeforeJJChangeID: insertBefore,
 		ExpectedBaseRevisionID: trimOptPtr(in.ExpectedBaseRevisionID),
 		Title:                  title,
 		Description:            desc,
@@ -201,6 +238,11 @@ func (s *Service) toolChangeApplyPatch(ctx context.Context, _ *sdkmcp.CallToolRe
 	})
 	if err != nil {
 		return nil, ChangeApplyPatchOutput{}, mapDomainErr(err)
+	}
+
+	// Automatically mark outdated review comments on amended/touched file paths.
+	if wfStore, ok := s.store.(domain.ChangeWorkflowStore); ok && res.ChangeID != "" && len(writePaths) > 0 {
+		_, _ = wfStore.MarkCommentsOutdatedForChange(ctx, res.ChangeID, writePaths)
 	}
 
 	return nil, ChangeApplyPatchOutput{
@@ -402,6 +444,9 @@ func (s *Service) toolChangeSubmit(ctx context.Context, _ *sdkmcp.CallToolReques
 		return nil, ChangeSubmitOutput{}, newMCPError(CodePolicyTaintBlocked, "POLICY_TAINT_BLOCKED",
 			"quarantined session cannot submit changes", nil)
 	}
+	if quotaErr := s.enforceCostQuota(ctx, claims); quotaErr != nil {
+		return nil, ChangeSubmitOutput{}, quotaErr
+	}
 	if stack.RepoID != repo.ID {
 		s.recordCrossRepoDeny(ctx, claims, stack.RepoID)
 		return nil, ChangeSubmitOutput{}, newMCPError(CodeForbiddenCrossRepo, "FORBIDDEN_CROSS_REPO",
@@ -473,15 +518,27 @@ func (s *Service) toolChangeSubmit(ctx context.Context, _ *sdkmcp.CallToolReques
 	}
 	if shouldTrigger && headSubmitted != nil {
 		if claims.HasScope(domain.ScopeExecVerify) || explicitTrigger {
+			runnerKind := s.defaultVerifyRunner
+			if runnerKind == "" {
+				runnerKind = domain.RunnerRootlessContainer
+			}
+			if !s.wouldCoalesceVerification(ctx, repo, stack.ID, headSubmitted.JJChangeID, "", "default", false) {
+				if !(claims.IsTainted() && runnerKind == domain.RunnerExternalWebhook) {
+					if quotaErr := s.enforceSandboxQuota(ctx, claims); quotaErr != nil {
+						return nil, ChangeSubmitOutput{}, quotaErr
+					}
+				}
+			}
 			trigRes, trigErr := s.verifications.TriggerVerification(ctx, claims, VerificationTriggerRequest{
-				RepoID:            repo.ID,
-				StackID:           stack.ID,
-				JJChangeID:        headSubmitted.JJChangeID,
-				RunnerKind:        domain.RunnerRootlessContainer,
-				TargetSuite:       "default",
-				AffectedPathsOnly: true,
-				ClientIP:          clientIPFromCtx(ctx),
-				RequestID:         auth.RequestIDFromContext(ctx),
+				RepoID:             repo.ID,
+				StackID:            stack.ID,
+				JJChangeID:         headSubmitted.JJChangeID,
+				RunnerKind:         runnerKind,
+				TargetSuite:        "default",
+				AffectedPathsOnly:  true,
+				TriggeredByTokenID: claims.TokenID,
+				ClientIP:           clientIPFromCtx(ctx),
+				RequestID:          auth.RequestIDFromContext(ctx),
 			})
 			if trigErr != nil {
 				return nil, ChangeSubmitOutput{}, mapDomainErr(trigErr)
@@ -848,7 +905,10 @@ func (s *Service) toolVerificationTrigger(ctx context.Context, _ *sdkmcp.CallToo
 		return nil, VerificationTriggerResult{}, rpcErr
 	}
 
-	runnerKind := domain.RunnerRootlessContainer
+	runnerKind := s.defaultVerifyRunner
+	if runnerKind == "" {
+		runnerKind = domain.RunnerRootlessContainer
+	}
 	if in.RunnerKind != nil && *in.RunnerKind != "" {
 		runnerKind = *in.RunnerKind
 	}
@@ -869,6 +929,20 @@ func (s *Service) toolVerificationTrigger(ctx context.Context, _ *sdkmcp.CallToo
 		revID = strings.TrimSpace(*in.RevisionID)
 	}
 
+	// Enforce USD cost quota before triggering verification; enforce concurrent sandbox quota
+	// after ensuring tainted external_webhook blocks still report POLICY_TAINT_BLOCKED (-32004)
+	// and without blocking debounced coalesced triggers that spawn no new sandbox.
+	if quotaErr := s.enforceCostQuota(ctx, claims); quotaErr != nil {
+		return nil, VerificationTriggerResult{}, quotaErr
+	}
+	if !(claims.IsTainted() && runnerKind == domain.RunnerExternalWebhook) {
+		if !s.wouldCoalesceVerification(ctx, repo, strings.TrimSpace(in.StackID), strings.TrimSpace(in.JJChangeID), revID, targetSuite, bypass) {
+			if quotaErr := s.enforceSandboxQuota(ctx, claims); quotaErr != nil {
+				return nil, VerificationTriggerResult{}, quotaErr
+			}
+		}
+	}
+
 	res, err := s.verifications.TriggerVerification(ctx, claims, VerificationTriggerRequest{
 		RepoID:              repo.ID,
 		StackID:             strings.TrimSpace(in.StackID),
@@ -878,6 +952,7 @@ func (s *Service) toolVerificationTrigger(ctx context.Context, _ *sdkmcp.CallToo
 		TargetSuite:         targetSuite,
 		AffectedPathsOnly:   affectedOnly,
 		ForceBypassDebounce: bypass,
+		TriggeredByTokenID:  claims.TokenID,
 		ClientIP:            clientIPFromCtx(ctx),
 		RequestID:           auth.RequestIDFromContext(ctx),
 	})
@@ -1054,6 +1129,111 @@ func (s *Service) readBoundedBlobTail(ctx context.Context, sha256Hex string, tai
 		lines = lines[len(lines)-tailLines:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// --- Tool 14: repo_memory_put ---
+
+type RepoMemoryPutInput struct {
+	Key         string  `json:"key" jsonschema:"Unique memory key within the repository (1-256 chars)"`
+	Category    *string `json:"category,omitempty" jsonschema:"Optional memory category (default 'general', max 64 chars)"`
+	Content     string  `json:"content" jsonschema:"Persistent memory entry content (1-32768 bytes)"`
+	SourceRunID *string `json:"source_run_id,omitempty" jsonschema:"Optional UUIDv7 agent_run_id that produced this memory"`
+}
+
+type RepoMemoryPutOutput struct {
+	MemoryID  string `json:"memory_id"`
+	RepoID    string `json:"repo_id"`
+	Key       string `json:"key"`
+	Category  string `json:"category"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+func (s *Service) toolRepoMemoryPut(ctx context.Context, _ *sdkmcp.CallToolRequest, in RepoMemoryPutInput) (*sdkmcp.CallToolResult, RepoMemoryPutOutput, error) {
+	key := strings.TrimSpace(in.Key)
+	if key == "" || len(key) > 256 || strings.ContainsRune(key, 0) {
+		return nil, RepoMemoryPutOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "key must be 1-256 bytes without NUL", nil)
+	}
+	category := "general"
+	if in.Category != nil && strings.TrimSpace(*in.Category) != "" {
+		category = strings.TrimSpace(*in.Category)
+	}
+	if len(category) > 64 || strings.ContainsRune(category, 0) {
+		return nil, RepoMemoryPutOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "category must be <= 64 bytes without NUL", nil)
+	}
+	if strings.TrimSpace(in.Content) == "" || len(in.Content) > 32768 || strings.ContainsRune(in.Content, 0) {
+		return nil, RepoMemoryPutOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "content must be 1-32768 bytes without NUL", nil)
+	}
+	sourceRunID := ""
+	if in.SourceRunID != nil && strings.TrimSpace(*in.SourceRunID) != "" {
+		sourceRunID = strings.TrimSpace(*in.SourceRunID)
+		if !domain.ValidateUUIDv7(sourceRunID) {
+			return nil, RepoMemoryPutOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "source_run_id must be a valid UUIDv7", nil)
+		}
+	}
+
+	claims, repo, rpcErr := s.requireFreshClaims(ctx, auth.ActionReadRepo, domain.ScopeWriteChanges, "", "", "", nil)
+	if rpcErr != nil {
+		return nil, RepoMemoryPutOutput{}, rpcErr
+	}
+	if claims.TaintState == domain.TaintQuarantined {
+		return nil, RepoMemoryPutOutput{}, newMCPError(CodePolicyTaintBlocked, "POLICY_TAINT_BLOCKED",
+			"quarantined session cannot write repository memory", nil)
+	}
+	memStore, ok := s.store.(domain.RepoMemoryStore)
+	if !ok {
+		return nil, RepoMemoryPutOutput{}, newMCPError(CodeInvalidParams, "MEMORY_UNAVAILABLE", "repository memory store not configured", nil)
+	}
+
+	now := domain.FormatUTC(s.clock())
+	updatedBy := claims.OperatorID
+	if claims.AgentIdentityID != "" {
+		updatedBy = "agent:" + claims.AgentIdentityID
+	}
+	entry := &domain.RepoMemoryEntry{
+		MemoryID:    domain.MustNewID(),
+		RepoID:      repo.ID,
+		Key:         key,
+		Category:    category,
+		Content:     in.Content,
+		SourceRunID: sourceRunID,
+		UpdatedBy:   updatedBy,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	memSvc := repomap.NewMemoryService(memStore)
+	if err := memSvc.UpsertMemory(ctx, entry); err != nil {
+		return nil, RepoMemoryPutOutput{}, mapDomainErr(err)
+	}
+
+	auditMeta, _ := json.Marshal(map[string]any{
+		"memory_id": entry.MemoryID,
+		"key":       entry.Key,
+		"category":  entry.Category,
+	})
+	_ = s.store.AppendAuditEvent(ctx, &domain.AuditEvent{
+		ID:                domain.MustNewID(),
+		RepoID:            &repo.ID,
+		ActorUserID:       &claims.OperatorID,
+		ActorAgentID:      optionalStrPtr(claims.AgentIdentityID),
+		CapabilityTokenID: optionalStrPtr(claims.TokenID),
+		EventType:         "repo_memory.upserted",
+		Severity:          domain.AuditSeverityInfo,
+		ResourceType:      "repo_memory",
+		ResourceID:        &entry.MemoryID,
+		Outcome:           domain.AuditOutcomeSucceeded,
+		ClientIP:          optionalStrPtr(clientIPFromCtx(ctx)),
+		RequestID:         optionalStrPtr(auth.RequestIDFromContext(ctx)),
+		MetadataJSON:      string(auditMeta),
+		CreatedAt:         now,
+	})
+
+	return nil, RepoMemoryPutOutput{
+		MemoryID:  entry.MemoryID,
+		RepoID:    entry.RepoID,
+		Key:       entry.Key,
+		Category:  entry.Category,
+		UpdatedAt: entry.UpdatedAt,
+	}, nil
 }
 
 func trimOptPtr(p *string) *string {

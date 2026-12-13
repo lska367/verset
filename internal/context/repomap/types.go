@@ -27,18 +27,28 @@ const (
 	// DefaultAgentsMDTokens caps AGENTS.md reads.
 	DefaultAgentsMDTokens = 4096
 
+	// DefaultMaxFileReadBytes is the default byte ceiling for ReadFileContent.
+	DefaultMaxFileReadBytes = 64 * 1024
+
+	// DefaultMemorySummaryTokens is the default token budget for RenderMemorySummary.
+	DefaultMemorySummaryTokens = 2048
+
 	// MaxSourceFileBytes skips oversized generated/minified blobs during indexing & search (512 KiB).
 	MaxSourceFileBytes int64 = 512 * 1024
 )
 
 // RepoMapRequest configures compressed structural skeleton generation for a repository snapshot.
 type RepoMapRequest struct {
-	RepoID      string   `json:"repo_id"`
-	Ref         string   `json:"ref,omitempty"`
-	FocusPaths  []string `json:"focus_paths,omitempty"`
-	SymbolHints []string `json:"symbol_hints,omitempty"`
-	MaxTokens   int      `json:"max_tokens,omitempty"`
+	RepoID            string   `json:"repo_id"`
+	Ref               string   `json:"ref,omitempty"`
+	FocusPaths        []string `json:"focus_paths,omitempty"`
+	SymbolHints       []string `json:"symbol_hints,omitempty"`
+	MaxTokens         int      `json:"max_tokens,omitempty"`
+	ReadDenyPathGlobs []string `json:"read_deny_path_globs,omitempty"`
 }
+
+// GenerateRequest is a backwards-compatible alias for RepoMapRequest.
+type GenerateRequest = RepoMapRequest
 
 // RepoMapSymbol represents a single extracted language declaration at a 1-based line number.
 type RepoMapSymbol struct {
@@ -71,14 +81,15 @@ type RepoMapResult struct {
 
 // LexicalSearchRequest configures RE2-safe search across a resolved repository tree.
 type LexicalSearchRequest struct {
-	RepoID        string   `json:"repo_id"`
-	Query         string   `json:"query"`
-	IsRegex       bool     `json:"is_regex,omitempty"`
-	CaseSensitive bool     `json:"case_sensitive,omitempty"`
-	Ref           string   `json:"ref,omitempty"`
-	PathGlobs     []string `json:"path_globs,omitempty"`
-	MaxResults    int      `json:"max_results,omitempty"`
-	MaxTokens     int      `json:"max_tokens,omitempty"`
+	RepoID            string   `json:"repo_id"`
+	Query             string   `json:"query"`
+	IsRegex           bool     `json:"is_regex,omitempty"`
+	CaseSensitive     bool     `json:"case_sensitive,omitempty"`
+	Ref               string   `json:"ref,omitempty"`
+	PathGlobs         []string `json:"path_globs,omitempty"`
+	ReadDenyPathGlobs []string `json:"read_deny_path_globs,omitempty"`
+	MaxResults        int      `json:"max_results,omitempty"`
+	MaxTokens         int      `json:"max_tokens,omitempty"`
 }
 
 // LexicalMatch describes a single line match truncated safely within snippet bounds.
@@ -106,6 +117,19 @@ type AgentsMDResult struct {
 	TrustTier       string `json:"trust_tier"`
 	EstimatedTokens int    `json:"estimated_tokens"`
 	Truncated       bool   `json:"truncated"`
+}
+
+// FileContentResult holds bounded text/binary metadata read safely from a Git repository tree blob.
+type FileContentResult struct {
+	Path      string `json:"path"`
+	Ref       string `json:"ref"`
+	TreeSHA   string `json:"tree_sha"`
+	BlobSHA   string `json:"blob_sha"`
+	SizeBytes int64  `json:"size_bytes"`
+	IsBinary  bool   `json:"is_binary"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated"`
+	TrustTier string `json:"trust_tier"`
 }
 
 // ExtractedFile captures parsed declarations and cross-file dependency signals for one source file.

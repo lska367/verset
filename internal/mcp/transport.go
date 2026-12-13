@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,17 @@ import (
 )
 
 const maxMCPBodyBytes = 10 * 1024 * 1024 // 10 MiB hard cap before SDK handler
+
+type mcpNameCtxKey struct{}
+
+func contextWithMCPName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, mcpNameCtxKey{}, name)
+}
+
+func mcpNameFromCtx(ctx context.Context) string {
+	v, _ := ctx.Value(mcpNameCtxKey{}).(string)
+	return v
+}
 
 // HTTPHandler serves the dual-mode zero-trust Streamable HTTP `/mcp` endpoint supporting
 // both 2025-03-26/2025-06-18/2025-11-25 stateful sessions and 2026-07-28 stateless requests.
@@ -132,7 +144,10 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. Reject JSON-RPC Batch requests (`[...]`) explicitly with -32600 per 2025-06-18+ & 2026-07-28.
-	var peekMethod string
+	var (
+		peekMethod string
+		peekReqID  json.RawMessage
+	)
 	if r.Method == http.MethodPost && r.Body != nil {
 		body, ok := readAndRestoreBody(w, r, maxMCPBodyBytes)
 		if !ok {
@@ -145,10 +160,25 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var envPeek struct {
-			Method string `json:"method"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 		}
 		_ = json.Unmarshal(trimmed, &envPeek)
 		peekMethod = envPeek.Method
+		peekReqID = envPeek.ID
+	}
+
+	// 4b. In 2026-07-28 stateless mode, enforce presence of the Mcp-Name routing header on
+	// tools/call, resources/read, and prompts/get (SDK verifies exact Base64/body match too).
+	if r.Method == http.MethodPost && protoVer == ProtocolVersion20260728 &&
+		(peekMethod == "tools/call" || peekMethod == "resources/read" || peekMethod == "prompts/get") {
+		if len(r.Header.Values("Mcp-Name")) == 0 {
+			writeJSONRPCErrorResp(w, http.StatusBadRequest, peekReqID, CodeHeaderMismatch,
+				fmt.Sprintf("HeaderMismatchError: missing required Mcp-Name header for method %q", peekMethod),
+				map[string]any{"method": peekMethod})
+			return
+		}
+		r = r.WithContext(contextWithMCPName(r.Context(), strings.TrimSpace(r.Header.Get("Mcp-Name"))))
 	}
 
 	// 5. Dual-Mode Dispatch & Mcp-Session-Id token binding check.

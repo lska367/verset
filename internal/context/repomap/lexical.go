@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
+
 	"github.com/lska367/verset/internal/domain"
 )
 
@@ -50,10 +52,27 @@ func (s *Service) SearchLexical(ctx context.Context, req LexicalSearchRequest) (
 		return nil, fmt.Errorf("%w: invalid regex pattern: %v", domain.ErrInvalidInput, err)
 	}
 
+	for _, g := range req.PathGlobs {
+		if strings.ContainsRune(g, 0) || strings.ContainsRune(g, '\\') || strings.HasPrefix(strings.TrimSpace(g), "/") {
+			return nil, fmt.Errorf("%w: invalid path glob %q", domain.ErrPathDenied, g)
+		}
+		for _, seg := range strings.Split(strings.TrimSpace(g), "/") {
+			if seg == ".." {
+				return nil, fmt.Errorf("%w: path traversal in path glob %q", domain.ErrPathDenied, g)
+			}
+		}
+	}
+
 	repo, err := s.store.GetRepositoryByID(ctx, req.RepoID)
 	if err != nil {
 		return nil, err
 	}
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, err
+	}
+	effectiveDeny := mergeDenyGlobs(policy.ReadDenyPathGlobs, req.ReadDenyPathGlobs)
+
 	gitDir, err := s.repoBareGitDir(repo.ID)
 	if err != nil {
 		return nil, err
@@ -67,6 +86,8 @@ func (s *Service) SearchLexical(ctx context.Context, req LexicalSearchRequest) (
 	if err != nil {
 		return nil, err
 	}
+	// Enforce read_deny_path_globs BEFORE reading any blob content or matching results.
+	entries = filterEntriesByReadDeny(entries, effectiveDeny)
 	filtered := filterEntriesByGlobs(entries, req.PathGlobs)
 
 	searchCtx, cancel := context.WithTimeout(ctx, s.searchTimeout)
@@ -184,7 +205,9 @@ func matchRepoGlob(pattern, relPath string) bool {
 		p := strings.TrimSuffix(pattern, "/")
 		return relPath == p || strings.HasPrefix(relPath, p+"/")
 	}
-	// Support common `<prefix>/**` recursive prefix patterns cleanly without third-party glob libs.
+	if ok, err := doublestar.Match(pattern, relPath); err == nil && ok {
+		return true
+	}
 	if strings.HasSuffix(pattern, "/**") {
 		prefix := strings.TrimSuffix(pattern, "/**")
 		return relPath == prefix || strings.HasPrefix(relPath, prefix+"/")
@@ -194,9 +217,6 @@ func matchRepoGlob(pattern, relPath string) bool {
 		if ok, _ := path.Match(sub, path.Base(relPath)); ok {
 			return true
 		}
-	}
-	if ok, _ := path.Match(pattern, relPath); ok {
-		return true
 	}
 	return false
 }

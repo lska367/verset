@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/lska367/verset/internal/auth"
 	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/context/repomap"
 	"github.com/lska367/verset/internal/domain"
 	"github.com/lska367/verset/internal/vcs/jjengine"
 )
@@ -86,6 +88,45 @@ func (s *Service) registerReadTools(srv *sdkmcp.Server) {
 			OpenWorldHint:   boolPtr(false),
 		},
 	}, s.toolChangeStackGet)
+
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name:        "file_read",
+		Title:       "Read Repository File at Snapshot Ref",
+		Description: "Reads bounded file content from a repository snapshot ref while strictly enforcing repo read_deny_path_globs and max_bytes limits.",
+		Annotations: &sdkmcp.ToolAnnotations{
+			Title:           "Read File",
+			ReadOnlyHint:    true,
+			DestructiveHint: boolPtr(false),
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+		},
+	}, s.toolFileRead)
+
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name:        "codeowners_get",
+		Title:       "Get Matched CODEOWNERS for File Paths",
+		Description: "Evaluates repository CODEOWNERS rules for target file paths and returns per-path and deduplicated required owners.",
+		Annotations: &sdkmcp.ToolAnnotations{
+			Title:           "Get CODEOWNERS",
+			ReadOnlyHint:    true,
+			DestructiveHint: boolPtr(false),
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+		},
+	}, s.toolCodeOwnersGet)
+
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name:        "repo_memory_get",
+		Title:       "Get Repository Persistent Memory Entries",
+		Description: "Retrieves a specific key or lists structured repo_memory entries for the bound repository.",
+		Annotations: &sdkmcp.ToolAnnotations{
+			Title:           "Get Repo Memory",
+			ReadOnlyHint:    true,
+			DestructiveHint: boolPtr(false),
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+		},
+	}, s.toolRepoMemoryGet)
 }
 
 // --- Tool 1: intent_get ---
@@ -430,16 +471,23 @@ func (s *Service) toolRepoMapGet(ctx context.Context, _ *sdkmcp.CallToolRequest,
 	}
 	maxTok = clampInt(maxTok, config.MinRepoMapMaxTokens, config.MaxRepoMapMaxTokens)
 
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, RepoMapResult{}, mapDomainErr(err)
+	}
+
 	res, err := s.context.GetRepoMap(ctx, RepoMapRequest{
-		RepoID:      repo.ID,
-		Ref:         ref,
-		FocusPaths:  in.FocusPaths,
-		SymbolHints: in.SymbolHints,
-		MaxTokens:   maxTok,
+		RepoID:            repo.ID,
+		Ref:               ref,
+		FocusPaths:        in.FocusPaths,
+		SymbolHints:       in.SymbolHints,
+		MaxTokens:         maxTok,
+		ReadDenyPathGlobs: policy.ReadDenyPathGlobs,
 	})
 	if err != nil {
 		return nil, RepoMapResult{}, mapDomainErr(err)
 	}
+	filterRepoMapResultDenied(res, policy.ReadDenyPathGlobs)
 	if res.Entries == nil {
 		res.Entries = []RepoMapFileEntry{}
 	}
@@ -509,19 +557,26 @@ func (s *Service) toolCodeSearchLexical(ctx context.Context, _ *sdkmcp.CallToolR
 	}
 	maxTokens = clampInt(maxTokens, 256, 4096)
 
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, LexicalSearchResult{}, mapDomainErr(err)
+	}
+
 	res, err := s.context.SearchLexical(ctx, LexicalSearchRequest{
-		RepoID:        repo.ID,
-		Query:         in.Query,
-		IsRegex:       isRegex,
-		CaseSensitive: caseSensitive,
-		Ref:           ref,
-		PathGlobs:     in.PathGlobs,
-		MaxResults:    maxResults,
-		MaxTokens:     maxTokens,
+		RepoID:            repo.ID,
+		Query:             in.Query,
+		IsRegex:           isRegex,
+		CaseSensitive:     caseSensitive,
+		Ref:               ref,
+		PathGlobs:         in.PathGlobs,
+		ReadDenyPathGlobs: policy.ReadDenyPathGlobs,
+		MaxResults:        maxResults,
+		MaxTokens:         maxTokens,
 	})
 	if err != nil {
 		return nil, LexicalSearchResult{}, mapDomainErr(err)
 	}
+	filterLexicalResultDenied(res, policy.ReadDenyPathGlobs)
 	if res.Matches == nil {
 		res.Matches = []LexicalMatch{}
 	}
@@ -730,6 +785,325 @@ func (s *Service) buildStackView(
 		Rank:             stack.Rank,
 		Changes:          nodes,
 	}, nil
+}
+
+// --- Tool 11: file_read ---
+
+type FileReadInput struct {
+	Path     string  `json:"path" jsonschema:"Repository-relative POSIX file path to read"`
+	Ref      *string `json:"ref,omitempty" jsonschema:"Optional snapshot ref: trunk, jj_change_id:<id>, commit:<sha>, or branch (default trunk)"`
+	MaxBytes *int    `json:"max_bytes,omitempty" jsonschema:"Maximum bytes to read (1-524288, default 65536)"`
+}
+
+type FileReadOutput struct {
+	Path            string    `json:"path"`
+	Ref             string    `json:"ref"`
+	TreeSHA         string    `json:"tree_sha"`
+	BlobSHA         string    `json:"blob_sha"`
+	SizeBytes       int64     `json:"size_bytes"`
+	IsBinary        bool      `json:"is_binary"`
+	Content         string    `json:"content"`
+	Truncated       bool      `json:"truncated"`
+	EstimatedTokens int       `json:"estimated_tokens"`
+	TrustTier       TrustTier `json:"trust_tier"`
+}
+
+func (s *Service) toolFileRead(ctx context.Context, _ *sdkmcp.CallToolRequest, in FileReadInput) (*sdkmcp.CallToolResult, FileReadOutput, error) {
+	cleanPath, err := repomap.ValidateSafeRepoPath(in.Path)
+	if err != nil {
+		return nil, FileReadOutput{}, newMCPError(CodePathScopeDenied, "PATH_SCOPE_DENIED", err.Error(), nil)
+	}
+
+	ref := "trunk"
+	if in.Ref != nil && strings.TrimSpace(*in.Ref) != "" {
+		ref = strings.TrimSpace(*in.Ref)
+	}
+	if len(ref) > 256 || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\x00\r\n") {
+		return nil, FileReadOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", fmt.Sprintf("invalid ref %q", ref), nil)
+	}
+
+	maxBytes := repomap.DefaultMaxFileReadBytes
+	if in.MaxBytes != nil {
+		if *in.MaxBytes <= 0 {
+			return nil, FileReadOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "max_bytes must be positive", nil)
+		}
+		maxBytes = clampInt(*in.MaxBytes, 1, int(repomap.MaxSourceFileBytes))
+	}
+
+	claims, repo, rpcErr := s.requireFreshClaims(ctx, auth.ActionReadRepo, domain.ScopeReadRepo, "", "", "", nil)
+	if rpcErr != nil {
+		return nil, FileReadOutput{}, rpcErr
+	}
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, FileReadOutput{}, mapDomainErr(err)
+	}
+	if repomap.IsReadPathDenied(cleanPath, policy.ReadDenyPathGlobs) {
+		return nil, FileReadOutput{}, newMCPError(CodePathScopeDenied, "PATH_SCOPE_DENIED",
+			fmt.Sprintf("path %q is blocked by repository read_deny_path_globs", cleanPath), nil)
+	}
+
+	var fileRes *FileContentResult
+	if s.files != nil {
+		fileRes, err = s.files.ReadFileContent(ctx, FileContentRequest{
+			RepoID:            repo.ID,
+			Ref:               ref,
+			Path:              cleanPath,
+			ReadDenyPathGlobs: policy.ReadDenyPathGlobs,
+			MaxBytes:          maxBytes,
+		})
+	} else if fp, ok := s.context.(FileContentProvider); ok {
+		fileRes, err = fp.ReadFileContent(ctx, FileContentRequest{
+			RepoID:            repo.ID,
+			Ref:               ref,
+			Path:              cleanPath,
+			ReadDenyPathGlobs: policy.ReadDenyPathGlobs,
+			MaxBytes:          maxBytes,
+		})
+	} else {
+		fileRes, err = s.readRepoFileDirect(ctx, repo, ref, cleanPath, policy.ReadDenyPathGlobs, maxBytes)
+	}
+	if err != nil {
+		return nil, FileReadOutput{}, mapDomainErr(err)
+	}
+
+	tier := fileRes.TrustTier
+	if tier == "" {
+		tier = TrustTierTrustedLocal
+	}
+	if tier == TrustTierUntrustedExternal {
+		if taintErr := s.taintOnUntrustedRead(ctx, claims, "read_untrusted:file:"+cleanPath); taintErr != nil {
+			return nil, FileReadOutput{}, mapDomainErr(taintErr)
+		}
+	}
+
+	return nil, FileReadOutput{
+		Path:            fileRes.Path,
+		Ref:             fileRes.Ref,
+		TreeSHA:         fileRes.TreeSHA,
+		BlobSHA:         fileRes.BlobSHA,
+		SizeBytes:       fileRes.SizeBytes,
+		IsBinary:        fileRes.IsBinary,
+		Content:         fileRes.Content,
+		Truncated:       fileRes.Truncated,
+		EstimatedTokens: estimateTokens(fileRes.Content),
+		TrustTier:       tier,
+	}, nil
+}
+
+func (s *Service) readRepoFileDirect(ctx context.Context, repo *domain.Repository, ref, cleanPath string, denyGlobs []string, maxBytes int) (*FileContentResult, error) {
+	taintedRef := strings.HasPrefix(ref, "refs/mirrors/")
+	gitRef := ref
+	if strings.HasPrefix(ref, "jj_change_id:") {
+		jjID := strings.TrimPrefix(ref, "jj_change_id:")
+		if !domain.ValidateJJChangeID(jjID) {
+			return nil, fmt.Errorf("%w: invalid jj_change_id %q", domain.ErrInvalidInput, jjID)
+		}
+		ch, err := s.store.GetChangeByJJID(ctx, repo.ID, jjID)
+		if err != nil {
+			return nil, err
+		}
+		if ch.CurrentCommitSHA == "" {
+			return nil, fmt.Errorf("%w: change %s has no commit", domain.ErrNotFound, jjID)
+		}
+		if ch.TaintedOrigin {
+			taintedRef = true
+		}
+		gitRef = ch.CurrentCommitSHA
+	} else if ref == "" || ref == "trunk" {
+		if repo.DefaultBranch != "" {
+			gitRef = "refs/heads/" + repo.DefaultBranch
+		} else {
+			gitRef = "refs/heads/main"
+		}
+	}
+
+	gitDir := filepath.Join(s.cfg.ReposDir(), repo.ID, "repo.git")
+	res, err := repomap.ReadFileContent(ctx, gitDir, gitRef, cleanPath, denyGlobs, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	tier := TrustTierTrustedLocal
+	if taintedRef || res.TrustTier == repomap.TrustTierUntrustedExternal {
+		tier = TrustTierUntrustedExternal
+	}
+	return &FileContentResult{
+		Path:      res.Path,
+		Ref:       ref,
+		TreeSHA:   res.TreeSHA,
+		BlobSHA:   res.BlobSHA,
+		SizeBytes: res.SizeBytes,
+		IsBinary:  res.IsBinary,
+		Content:   res.Content,
+		Truncated: res.Truncated,
+		TrustTier: tier,
+	}, nil
+}
+
+// --- Tool 12: codeowners_get ---
+
+type CodeOwnersGetInput struct {
+	Paths []string `json:"paths" jsonschema:"Repository-relative file paths to resolve CODEOWNERS for (1-100 paths)"`
+	Ref   *string  `json:"ref,omitempty" jsonschema:"Optional snapshot ref (default trunk)"`
+}
+
+type CodeOwnersGetOutput struct {
+	SourcePath     string              `json:"source_path"`
+	Found          bool                `json:"found"`
+	PathOwners     map[string][]string `json:"path_owners"`
+	RequiredOwners []string            `json:"required_owners"`
+}
+
+func (s *Service) toolCodeOwnersGet(ctx context.Context, _ *sdkmcp.CallToolRequest, in CodeOwnersGetInput) (*sdkmcp.CallToolResult, CodeOwnersGetOutput, error) {
+	if len(in.Paths) == 0 || len(in.Paths) > 100 {
+		return nil, CodeOwnersGetOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", "paths must contain 1-100 repository paths", nil)
+	}
+	normPaths := make([]string, 0, len(in.Paths))
+	for _, raw := range in.Paths {
+		norm, err := auth.NormalizeRepoPath(raw)
+		if err != nil {
+			return nil, CodeOwnersGetOutput{}, newMCPError(CodePathScopeDenied, "PATH_SCOPE_DENIED", fmt.Sprintf("invalid path %q: %v", raw, err), nil)
+		}
+		normPaths = append(normPaths, norm)
+	}
+
+	ref := "trunk"
+	if in.Ref != nil && strings.TrimSpace(*in.Ref) != "" {
+		ref = strings.TrimSpace(*in.Ref)
+	}
+	if len(ref) > 256 || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\x00\r\n") {
+		return nil, CodeOwnersGetOutput{}, newMCPError(CodeInvalidParams, "INVALID_PARAMS", fmt.Sprintf("invalid ref %q", ref), nil)
+	}
+
+	_, repo, rpcErr := s.requireFreshClaims(ctx, auth.ActionReadRepo, domain.ScopeReadRepo, "", "", "", nil)
+	if rpcErr != nil {
+		return nil, CodeOwnersGetOutput{}, rpcErr
+	}
+	if s.codeOwners == nil {
+		return nil, CodeOwnersGetOutput{}, newMCPError(CodeInvalidParams, "CODEOWNERS_UNAVAILABLE", "codeowners provider not configured", nil)
+	}
+
+	res, err := s.codeOwners.MatchCodeOwners(ctx, repo, ref, normPaths)
+	if err != nil {
+		return nil, CodeOwnersGetOutput{}, mapDomainErr(err)
+	}
+	pathOwners := res.PathOwners
+	if pathOwners == nil {
+		pathOwners = map[string][]string{}
+	}
+	return nil, CodeOwnersGetOutput{
+		SourcePath:     res.SourcePath,
+		Found:          res.Found,
+		PathOwners:     pathOwners,
+		RequiredOwners: nonNilSlice(res.RequiredOwners),
+	}, nil
+}
+
+// --- Tool 13: repo_memory_get ---
+
+type RepoMemoryGetInput struct {
+	Key      *string `json:"key,omitempty" jsonschema:"Optional specific memory key to fetch; omit to list entries"`
+	Category *string `json:"category,omitempty" jsonschema:"Optional category filter when listing repository memory"`
+}
+
+type RepoMemoryGetOutput struct {
+	RepoID  string                   `json:"repo_id"`
+	Entries []domain.RepoMemoryEntry `json:"entries"`
+	Count   int                      `json:"count"`
+}
+
+func (s *Service) toolRepoMemoryGet(ctx context.Context, _ *sdkmcp.CallToolRequest, in RepoMemoryGetInput) (*sdkmcp.CallToolResult, RepoMemoryGetOutput, error) {
+	_, repo, rpcErr := s.requireFreshClaims(ctx, auth.ActionReadRepo, domain.ScopeReadRepo, "", "", "", nil)
+	if rpcErr != nil {
+		return nil, RepoMemoryGetOutput{}, rpcErr
+	}
+	memStore, ok := s.store.(domain.RepoMemoryStore)
+	if !ok {
+		return nil, RepoMemoryGetOutput{}, newMCPError(CodeInvalidParams, "MEMORY_UNAVAILABLE", "repository memory store not configured", nil)
+	}
+	memSvc := repomap.NewMemoryService(memStore)
+
+	if in.Key != nil && strings.TrimSpace(*in.Key) != "" {
+		entry, err := memSvc.GetMemory(ctx, repo.ID, strings.TrimSpace(*in.Key))
+		if err != nil {
+			return nil, RepoMemoryGetOutput{}, mapDomainErr(err)
+		}
+		return nil, RepoMemoryGetOutput{
+			RepoID:  repo.ID,
+			Entries: []domain.RepoMemoryEntry{*entry},
+			Count:   1,
+		}, nil
+	}
+
+	category := ""
+	if in.Category != nil {
+		category = strings.TrimSpace(*in.Category)
+	}
+	entries, err := memSvc.ListMemory(ctx, repo.ID, category)
+	if err != nil {
+		return nil, RepoMemoryGetOutput{}, mapDomainErr(err)
+	}
+	return nil, RepoMemoryGetOutput{
+		RepoID:  repo.ID,
+		Entries: entries,
+		Count:   len(entries),
+	}, nil
+}
+
+func filterRepoMapResultDenied(res *RepoMapResult, denyGlobs []string) {
+	if res == nil || len(denyGlobs) == 0 || len(res.Entries) == 0 {
+		return
+	}
+	kept := make([]RepoMapFileEntry, 0, len(res.Entries))
+	removed := false
+	for _, entry := range res.Entries {
+		if repomap.IsReadPathDenied(entry.Path, denyGlobs) {
+			removed = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if !removed {
+		return
+	}
+	res.Entries = kept
+	var buf strings.Builder
+	for _, entry := range kept {
+		fmt.Fprintf(&buf, "%s (%s):\n", entry.Path, entry.Language)
+		for _, sym := range entry.Symbols {
+			if sym.Signature != "" {
+				fmt.Fprintf(&buf, "  %s # L%d\n", sym.Signature, sym.Line)
+			} else {
+				fmt.Fprintf(&buf, "  %s %s # L%d\n", sym.Kind, sym.Name, sym.Line)
+			}
+		}
+	}
+	res.RepoMapText = strings.TrimRight(buf.String(), "\n")
+	res.EstimatedTokens = estimateTokens(res.RepoMapText)
+}
+
+func filterLexicalResultDenied(res *LexicalSearchResult, denyGlobs []string) {
+	if res == nil || len(denyGlobs) == 0 || len(res.Matches) == 0 {
+		return
+	}
+	kept := make([]LexicalMatch, 0, len(res.Matches))
+	removed := 0
+	for _, m := range res.Matches {
+		if repomap.IsReadPathDenied(m.Path, denyGlobs) {
+			removed++
+			continue
+		}
+		kept = append(kept, m)
+	}
+	if removed == 0 {
+		return
+	}
+	res.Matches = kept
+	if res.TotalMatchesEstimate >= removed {
+		res.TotalMatchesEstimate -= removed
+	} else {
+		res.TotalMatchesEstimate = len(kept)
+	}
 }
 
 func optionalStrPtr(s string) *string {

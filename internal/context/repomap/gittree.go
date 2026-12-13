@@ -9,11 +9,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/bmatcuk/doublestar/v4"
+
+	"github.com/lska367/verset/internal/config"
 	"github.com/lska367/verset/internal/domain"
 )
 
@@ -319,4 +324,374 @@ func cleanGitEnv() []string {
 		env = append(env, kv)
 	}
 	return append(env, "LC_ALL=C", "LANG=C", "GIT_TERMINAL_PROMPT=0")
+}
+
+// ValidateSafeRepoPath validates and normalizes a repository-relative POSIX file path,
+// strictly rejecting empty paths, NUL bytes, Windows backslashes, absolute paths, and
+// "." / ".." traversal segments.
+func ValidateSafeRepoPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty repository path", domain.ErrPathDenied)
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", fmt.Errorf("%w: NUL byte in path %q", domain.ErrPathDenied, raw)
+	}
+	if strings.ContainsRune(trimmed, '\\') {
+		return "", fmt.Errorf("%w: backslash not permitted in repository path %q", domain.ErrPathDenied, raw)
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") {
+		return "", fmt.Errorf("%w: path %q must be relative without leading or trailing slash", domain.ErrPathDenied, raw)
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("%w: path traversal or non-canonical segment in %q", domain.ErrPathDenied, raw)
+		}
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") || cleaned != trimmed {
+		return "", fmt.Errorf("%w: non-canonical path %q", domain.ErrPathDenied, raw)
+	}
+	return cleaned, nil
+}
+
+// IsReadPathDenied reports whether rawPath is unsafe (traversal/invalid) or matches any
+// pattern in denyGlobs using doublestar/v4 glob semantics.
+// Unanchored filename globs without a slash (e.g. ".env*", "*.key") match both root and
+// nested basenames; globs with a slash or explicit leading "/"/"./" match full relative paths.
+func IsReadPathDenied(rawPath string, denyGlobs []string) bool {
+	cleanPath, err := ValidateSafeRepoPath(rawPath)
+	if err != nil {
+		return true
+	}
+	if len(denyGlobs) == 0 {
+		return false
+	}
+	base := path.Base(cleanPath)
+	for _, rawGlob := range denyGlobs {
+		g := strings.TrimSpace(rawGlob)
+		if g == "" {
+			continue
+		}
+		g = strings.ReplaceAll(g, "\\", "/")
+		anchored := strings.HasPrefix(g, "/") || strings.HasPrefix(g, "./")
+		g = strings.TrimPrefix(g, "./")
+		g = strings.TrimPrefix(g, "/")
+		if g == "" {
+			continue
+		}
+		if strings.HasSuffix(g, "/") {
+			g += "**"
+		}
+		if ok, err := doublestar.Match(g, cleanPath); err == nil && ok {
+			return true
+		}
+		// Match directory itself if glob ends with "/**" (e.g. "secrets/**" vs "secrets").
+		if strings.HasSuffix(g, "/**") {
+			prefix := strings.TrimSuffix(g, "/**")
+			if cleanPath == prefix {
+				return true
+			}
+		}
+		// Unanchored basename globs (e.g. ".env*", "*.pem") match in any subdirectory too.
+		if !anchored && !strings.Contains(g, "/") {
+			if ok, err := doublestar.Match(g, base); err == nil && ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mergeDenyGlobs(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, g := range list {
+			trimmed := strings.TrimSpace(g)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func filterEntriesByReadDeny(entries []gitTreeEntry, denyGlobs []string) []gitTreeEntry {
+	if len(denyGlobs) == 0 || len(entries) == 0 {
+		return entries
+	}
+	out := make([]gitTreeEntry, 0, len(entries))
+	for _, entry := range entries {
+		if IsReadPathDenied(entry.Path, denyGlobs) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// ReadFileContent reads a single file at ref directly from a Git repository path (either a
+// bare repo.git directory, a parent repo directory containing repo.git, or a working repo),
+// strictly rejecting path traversal ("..") and checking denyGlobs BEFORE reading blob content.
+func ReadFileContent(ctx context.Context, repoPath, ref, filePath string, denyGlobs []string, maxBytes int) (*FileContentResult, error) {
+	cleanPath, err := ValidateSafeRepoPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if IsReadPathDenied(cleanPath, denyGlobs) {
+		return nil, fmt.Errorf("%w: path %q is blocked by read_deny_path_globs", domain.ErrPathDenied, cleanPath)
+	}
+
+	gitDir, err := resolveGitRepoDir(repoPath)
+	if err != nil {
+		return nil, err
+	}
+
+	trimmedRef := strings.TrimSpace(ref)
+	if strings.HasPrefix(trimmedRef, "-") || strings.ContainsAny(trimmedRef, "\x00\r\n") {
+		return nil, fmt.Errorf("%w: invalid ref %q", domain.ErrInvalidInput, ref)
+	}
+
+	gitBin := config.DefaultGitBin
+	if resolved, lErr := exec.LookPath(gitBin); lErr == nil {
+		gitBin = resolved
+	}
+
+	trustTier := TrustTierTrustedLocal
+	if strings.HasPrefix(trimmedRef, "refs/mirrors/") {
+		trustTier = TrustTierUntrustedExternal
+	}
+
+	commitSHA, resolvedRef, err := resolveStandaloneGitCommit(ctx, gitBin, gitDir, trimmedRef)
+	if err != nil {
+		return nil, err
+	}
+	treeSHAOut, err := runGitReadOnlyBin(ctx, gitBin, gitDir, "rev-parse", "--verify", "--quiet", commitSHA+"^{tree}")
+	if err != nil {
+		return nil, fmt.Errorf("%w: tree for commit %s not found: %v", domain.ErrNotFound, commitSHA, err)
+	}
+	treeSHA := strings.TrimSpace(string(treeSHAOut))
+	if !validHexSHARegex.MatchString(treeSHA) {
+		return nil, fmt.Errorf("%w: invalid resolved tree sha", domain.ErrNotFound)
+	}
+	return readTreeFileContent(ctx, gitBin, gitDir, treeSHA, resolvedRef, cleanPath, trustTier, maxBytes)
+}
+
+func resolveGitRepoDir(repoPath string) (string, error) {
+	trimmed := strings.TrimSpace(repoPath)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return "", fmt.Errorf("%w: invalid repository path", domain.ErrInvalidInput)
+	}
+	nestedBare := filepath.Join(trimmed, "repo.git")
+	if info, err := os.Stat(nestedBare); err == nil && info.IsDir() {
+		return nestedBare, nil
+	}
+	info, err := os.Stat(trimmed)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%w: repository path %q not found", domain.ErrNotFound, trimmed)
+	}
+	return trimmed, nil
+}
+
+func resolveStandaloneGitCommit(ctx context.Context, gitBin, gitDir, trimmedRef string) (commitSHA, displayRef string, err error) {
+	if trimmedRef == "" || trimmedRef == "trunk" {
+		for _, candidate := range []string{"HEAD", "refs/heads/main", "refs/heads/master"} {
+			if out, gErr := runGitReadOnlyBin(ctx, gitBin, gitDir, "rev-parse", "--verify", "--quiet", candidate+"^{commit}"); gErr == nil {
+				if sha := strings.TrimSpace(string(out)); sha != "" {
+					if trimmedRef == "" {
+						return sha, candidate, nil
+					}
+					return sha, trimmedRef, nil
+				}
+			}
+		}
+		return "", "", fmt.Errorf("%w: repository has no commits on default ref", domain.ErrNotFound)
+	}
+	if strings.HasPrefix(trimmedRef, "commit:") {
+		rawSHA := strings.TrimPrefix(trimmedRef, "commit:")
+		if !validHexSHARegex.MatchString(rawSHA) {
+			return "", "", fmt.Errorf("%w: invalid commit sha %q", domain.ErrInvalidInput, rawSHA)
+		}
+		out, gErr := runGitReadOnlyBin(ctx, gitBin, gitDir, "rev-parse", "--verify", "--quiet", rawSHA+"^{commit}")
+		if gErr != nil {
+			return "", "", fmt.Errorf("%w: commit %q not found", domain.ErrNotFound, rawSHA)
+		}
+		return strings.TrimSpace(string(out)), trimmedRef, nil
+	}
+
+	var candidates []string
+	if validHexSHARegex.MatchString(trimmedRef) || strings.HasPrefix(trimmedRef, "refs/") {
+		candidates = []string{trimmedRef}
+	} else {
+		candidates = []string{"refs/heads/" + trimmedRef, "refs/tags/" + trimmedRef, trimmedRef}
+	}
+	for _, cand := range candidates {
+		if out, gErr := runGitReadOnlyBin(ctx, gitBin, gitDir, "rev-parse", "--verify", "--quiet", cand+"^{commit}"); gErr == nil {
+			if sha := strings.TrimSpace(string(out)); sha != "" {
+				return sha, trimmedRef, nil
+			}
+		}
+	}
+	return "", "", fmt.Errorf("%w: ref %q not found", domain.ErrNotFound, trimmedRef)
+}
+
+func readTreeFileContent(ctx context.Context, gitBin, gitDir, treeSHA, displayRef, cleanPath, trustTier string, maxBytes int) (*FileContentResult, error) {
+	if !validHexSHARegex.MatchString(treeSHA) {
+		return nil, fmt.Errorf("%w: invalid tree sha %q", domain.ErrInvalidInput, treeSHA)
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxFileReadBytes
+	}
+
+	rawEntry, err := runGitReadOnlyBin(ctx, gitBin, gitDir, "ls-tree", "-z", treeSHA, "--", cleanPath)
+	if err != nil {
+		return nil, fmt.Errorf("repomap: ls-tree %s -- %s: %w", treeSHA, cleanPath, err)
+	}
+	var entry *gitTreeEntry
+	for _, rec := range bytes.Split(rawEntry, []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		tabIdx := bytes.IndexByte(rec, '\t')
+		if tabIdx <= 0 {
+			continue
+		}
+		fields := strings.Fields(string(rec[:tabIdx]))
+		if len(fields) != 3 {
+			continue
+		}
+		rel := string(rec[tabIdx+1:])
+		if rel != cleanPath {
+			continue
+		}
+		mode, objType, oid := fields[0], fields[1], fields[2]
+		if mode == "120000" {
+			return nil, fmt.Errorf("%w: reading symlink %q is forbidden", domain.ErrPathDenied, cleanPath)
+		}
+		if objType != "blob" {
+			return nil, fmt.Errorf("%w: %q is not a regular file", domain.ErrInvalidInput, cleanPath)
+		}
+		entry = &gitTreeEntry{Mode: mode, OID: oid, Path: rel}
+		break
+	}
+	if entry == nil {
+		return nil, fmt.Errorf("%w: file %q not found at ref %q", domain.ErrNotFound, cleanPath, displayRef)
+	}
+	if !validHexSHARegex.MatchString(entry.OID) {
+		return nil, fmt.Errorf("%w: invalid blob oid %q", domain.ErrInvalidInput, entry.OID)
+	}
+
+	// Determine exact blob size before streaming bounded bytes.
+	var totalSize int64
+	if sizeOut, sErr := runGitReadOnlyBin(ctx, gitBin, gitDir, "cat-file", "-s", entry.OID); sErr == nil {
+		if parsed, pErr := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64); pErr == nil && parsed >= 0 {
+			totalSize = parsed
+		}
+	}
+
+	raw, truncated, err := readBlobBounded(ctx, gitBin, gitDir, entry.OID, int64(maxBytes))
+	if err != nil {
+		return nil, err
+	}
+	if totalSize == 0 && len(raw) > 0 {
+		totalSize = int64(len(raw))
+	}
+	if totalSize > int64(maxBytes) {
+		truncated = true
+	}
+
+	if isBinaryContent(raw) {
+		return &FileContentResult{
+			Path:      cleanPath,
+			Ref:       displayRef,
+			TreeSHA:   treeSHA,
+			BlobSHA:   entry.OID,
+			SizeBytes: totalSize,
+			IsBinary:  true,
+			Content:   "",
+			Truncated: truncated,
+			TrustTier: trustTier,
+		}, nil
+	}
+
+	text := string(raw)
+	if truncated {
+		// Trim cleanly on UTF-8 rune boundary when capped at maxBytes.
+		cut := len(text)
+		for cut > 0 && !utf8.ValidString(text[:cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
+
+	return &FileContentResult{
+		Path:      cleanPath,
+		Ref:       displayRef,
+		TreeSHA:   treeSHA,
+		BlobSHA:   entry.OID,
+		SizeBytes: totalSize,
+		IsBinary:  false,
+		Content:   text,
+		Truncated: truncated,
+		TrustTier: trustTier,
+	}, nil
+}
+
+func readBlobBounded(ctx context.Context, gitBin, gitDir, oid string, maxBytes int64) ([]byte, bool, error) {
+	cmd := exec.CommandContext(ctx, gitBin, "-C", gitDir, "cat-file", "blob", oid)
+	cmd.Env = cleanGitEnv()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, false, err
+	}
+
+	data, readErr := io.ReadAll(io.LimitReader(stdout, maxBytes+1))
+	truncated := int64(len(data)) > maxBytes
+	if truncated {
+		data = data[:maxBytes]
+		// Close pipe & terminate subprocess cleanly if blob is much larger than maxBytes.
+		_ = stdout.Close()
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, false, readErr
+	}
+	if waitErr != nil && !truncated {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return nil, false, fmt.Errorf("repomap: cat-file blob %s: %s", oid, msg)
+	}
+	return data, truncated, nil
+}
+
+func runGitReadOnlyBin(ctx context.Context, gitBin, gitDir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, gitBin, append([]string{"-C", gitDir}, args...)...)
+	cmd.Env = cleanGitEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("%w (%s)", err, msg)
+	}
+	return stdout.Bytes(), nil
 }

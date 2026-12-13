@@ -112,6 +112,12 @@ func (s *Service) GetRepoMap(ctx context.Context, req RepoMapRequest) (*RepoMapR
 	if err != nil {
 		return nil, err
 	}
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, err
+	}
+	effectiveDeny := mergeDenyGlobs(policy.ReadDenyPathGlobs, req.ReadDenyPathGlobs)
+
 	gitDir, err := s.repoBareGitDir(repo.ID)
 	if err != nil {
 		return nil, err
@@ -123,10 +129,19 @@ func (s *Service) GetRepoMap(ctx context.Context, req RepoMapRequest) (*RepoMapR
 	}
 
 	if snap, topo, ok := s.loadCachedTopology(ctx, repo.ID, treeSHA); ok {
-		return rankAndRenderRepoMap(topo, req, snap.ID, true, s.defaultMaxTokens()), nil
+		filteredTopo := filterTopologyByDenyGlobs(topo, effectiveDeny)
+		return rankAndRenderRepoMap(filteredTopo, req, snap.ID, true, s.defaultMaxTokens()), nil
 	}
 
-	snap, topo, err := s.buildAndCacheTopology(ctx, repo.ID, gitDir, branchName, commitSHA, treeSHA)
+	if hasAdditionalGlobs(policy.ReadDenyPathGlobs, req.ReadDenyPathGlobs) {
+		topo, err := s.buildTopologyEphemeral(ctx, repo.ID, gitDir, treeSHA, effectiveDeny)
+		if err != nil {
+			return nil, err
+		}
+		return rankAndRenderRepoMap(topo, req, domain.MustNewID(), false, s.defaultMaxTokens()), nil
+	}
+
+	snap, topo, err := s.buildAndCacheTopology(ctx, repo.ID, gitDir, branchName, commitSHA, treeSHA, policy.ReadDenyPathGlobs)
 	if err != nil {
 		return nil, err
 	}
@@ -162,12 +177,19 @@ func (s *Service) RefreshAsync(ctx context.Context, repoID, refOrBranch, commitS
 	if branch == "" {
 		branch = "main"
 	}
-	_, _, _ = s.buildAndCacheTopology(workCtx, repoID, gitDir, branch, commitSHA, resolvedTree)
+	var denyGlobs []string
+	if repo, rErr := s.store.GetRepositoryByID(workCtx, repoID); rErr == nil && repo != nil {
+		if pol, pErr := repo.Policy(); pErr == nil {
+			denyGlobs = pol.ReadDenyPathGlobs
+		}
+	}
+	_, _, _ = s.buildAndCacheTopology(workCtx, repoID, gitDir, branch, commitSHA, resolvedTree, denyGlobs)
 }
 
 // ReadAgentsMD resolves the nearest AGENTS.md policy file at or above subpath within the
 // target repository tree without ever traversing outside the bare repository object database.
-func (s *Service) ReadAgentsMD(ctx context.Context, repoID, ref, subpath string, maxTokens int) (*AgentsMDResult, error) {
+// Optional denyGlobs supplement repo.Policy().ReadDenyPathGlobs and are checked BEFORE reading blobs.
+func (s *Service) ReadAgentsMD(ctx context.Context, repoID, ref, subpath string, maxTokens int, denyGlobs ...string) (*AgentsMDResult, error) {
 	if s.cfg == nil || s.store == nil {
 		return nil, fmt.Errorf("%w: repomap service missing required dependencies", domain.ErrInvalidInput)
 	}
@@ -180,6 +202,15 @@ func (s *Service) ReadAgentsMD(ctx context.Context, repoID, ref, subpath string,
 	if err != nil {
 		return nil, err
 	}
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, err
+	}
+	effectiveDeny := mergeDenyGlobs(policy.ReadDenyPathGlobs, denyGlobs)
+	if cleanSub != "" && IsReadPathDenied(cleanSub, effectiveDeny) {
+		return nil, fmt.Errorf("%w: subpath %q is blocked by read_deny_path_globs", domain.ErrPathDenied, cleanSub)
+	}
+
 	gitDir, err := s.repoBareGitDir(repo.ID)
 	if err != nil {
 		return nil, err
@@ -204,6 +235,9 @@ func (s *Service) ReadAgentsMD(ctx context.Context, repoID, ref, subpath string,
 	var chosen *gitTreeEntry
 	for _, cand := range candidates {
 		if e, ok := agentsByPath[cand]; ok {
+			if IsReadPathDenied(e.Path, effectiveDeny) {
+				return nil, fmt.Errorf("%w: %s is blocked by read_deny_path_globs", domain.ErrPathDenied, e.Path)
+			}
 			copyE := e
 			chosen = &copyE
 			break
@@ -231,6 +265,46 @@ func (s *Service) ReadAgentsMD(ctx context.Context, repoID, ref, subpath string,
 		EstimatedTokens: estTokens,
 		Truncated:       truncated,
 	}, nil
+}
+
+// ReadFileContent reads a single file at ref (supporting trunk, jj_change_id:<id>, commit:<sha>,
+// and branch refs) while rejecting path traversal ("..") and enforcing merged repository and
+// caller read_deny_path_globs BEFORE reading blob content.
+func (s *Service) ReadFileContent(ctx context.Context, repoID, ref, filePath string, denyGlobs []string, maxBytes int) (*FileContentResult, error) {
+	if s.cfg == nil || s.store == nil {
+		return nil, fmt.Errorf("%w: repomap service missing required dependencies", domain.ErrInvalidInput)
+	}
+	cleanPath, err := ValidateSafeRepoPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+
+	repo, err := s.store.GetRepositoryByID(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := repo.Policy()
+	if err != nil {
+		return nil, err
+	}
+	effectiveDeny := mergeDenyGlobs(policy.ReadDenyPathGlobs, denyGlobs)
+	if IsReadPathDenied(cleanPath, effectiveDeny) {
+		return nil, fmt.Errorf("%w: path %q is blocked by read_deny_path_globs", domain.ErrPathDenied, cleanPath)
+	}
+
+	gitDir, err := s.repoBareGitDir(repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	_, _, treeSHA, trustTier, err := s.resolveRefTree(ctx, gitDir, repo, ref)
+	if err != nil {
+		return nil, err
+	}
+	displayRef := strings.TrimSpace(ref)
+	if displayRef == "" {
+		displayRef = "trunk"
+	}
+	return readTreeFileContent(ctx, s.gitBin, gitDir, treeSHA, displayRef, cleanPath, trustTier, maxBytes)
 }
 
 func (s *Service) defaultMaxTokens() int {
@@ -262,7 +336,7 @@ func (s *Service) loadCachedTopology(ctx context.Context, repoID, treeSHA string
 	return snap, &topo, true
 }
 
-func (s *Service) buildAndCacheTopology(ctx context.Context, repoID, gitDir, branchName, commitSHA, treeSHA string) (*domain.ContextSnapshot, *RepoTopologySnapshot, error) {
+func (s *Service) buildAndCacheTopology(ctx context.Context, repoID, gitDir, branchName, commitSHA, treeSHA string, denyGlobs []string) (*domain.ContextSnapshot, *RepoTopologySnapshot, error) {
 	key := repoID + ":" + treeSHA
 	s.flightMu.Lock()
 	if existing, ok := s.flights[key]; ok {
@@ -287,54 +361,16 @@ func (s *Service) buildAndCacheTopology(ctx context.Context, repoID, gitDir, bra
 
 	// Check DB once more inside single-flight in case another caller finished just before us.
 	if snap, topo, ok := s.loadCachedTopology(ctx, repoID, treeSHA); ok {
-		flight.snap, flight.topo = snap, topo
-		return snap, topo, nil
+		filtered := filterTopologyByDenyGlobs(topo, denyGlobs)
+		flight.snap, flight.topo = snap, filtered
+		return snap, filtered, nil
 	}
 
 	start := time.Now()
-	entries, err := s.listTreeEntries(ctx, gitDir, treeSHA)
+	topo, symbolTotal, err := s.extractTopologyForTree(ctx, repoID, gitDir, treeSHA, denyGlobs)
 	if err != nil {
 		flight.err = err
 		return nil, nil, err
-	}
-
-	var indexable []gitTreeEntry
-	for _, entry := range entries {
-		if _, _, ok := s.registry.Match(entry.Path); ok {
-			indexable = append(indexable, entry)
-		}
-	}
-
-	files := make([]FileTopology, 0, len(indexable))
-	symbolTotal := 0
-	if err := s.streamTreeBlobs(ctx, gitDir, indexable, s.maxFileBytes, func(entry gitTreeEntry, content []byte) error {
-		ext, err := s.registry.Extract(ctx, entry.Path, content)
-		if err != nil || ext == nil {
-			return nil // Skip malformed/binary files gracefully without aborting whole tree index.
-		}
-		if ext.Symbols == nil {
-			ext.Symbols = []RepoMapSymbol{}
-		}
-		symbolTotal += len(ext.Symbols)
-		files = append(files, FileTopology{
-			Path:     entry.Path,
-			Language: ext.Language,
-			Symbols:  ext.Symbols,
-			Imports:  ext.Imports,
-			Refs:     ext.Refs,
-			ByteSize: int64(len(content)),
-		})
-		return nil
-	}); err != nil {
-		flight.err = err
-		return nil, nil, err
-	}
-
-	topo := &RepoTopologySnapshot{
-		SchemaVersion: topologySchemaVersion,
-		RepoID:        repoID,
-		TreeSHA:       treeSHA,
-		Files:         files,
 	}
 	payload, err := json.Marshal(topo)
 	if err != nil {
@@ -369,7 +405,7 @@ func (s *Service) buildAndCacheTopology(ctx context.Context, repoID, gitDir, bra
 		Status:             domain.ContextSnapshotReady,
 		TokenBudget:        defaultBudget,
 		TokenCount:         baseline.EstimatedTokens,
-		FileCount:          len(files),
+		FileCount:          len(topo.Files),
 		SymbolCount:        symbolTotal,
 		SummaryInline:      summaryInline,
 		SnapshotBlobSHA256: &blobSHA,
@@ -385,6 +421,97 @@ func (s *Service) buildAndCacheTopology(ctx context.Context, repoID, gitDir, bra
 	flight.snap = snap
 	flight.topo = topo
 	return snap, topo, nil
+}
+
+func (s *Service) buildTopologyEphemeral(ctx context.Context, repoID, gitDir, treeSHA string, denyGlobs []string) (*RepoTopologySnapshot, error) {
+	topo, _, err := s.extractTopologyForTree(ctx, repoID, gitDir, treeSHA, denyGlobs)
+	return topo, err
+}
+
+func (s *Service) extractTopologyForTree(ctx context.Context, repoID, gitDir, treeSHA string, denyGlobs []string) (*RepoTopologySnapshot, int, error) {
+	entries, err := s.listTreeEntries(ctx, gitDir, treeSHA)
+	if err != nil {
+		return nil, 0, err
+	}
+	// Filter out denied paths BEFORE reading blobs or indexing into RepoMap.
+	entries = filterEntriesByReadDeny(entries, denyGlobs)
+
+	var indexable []gitTreeEntry
+	for _, entry := range entries {
+		if _, _, ok := s.registry.Match(entry.Path); ok {
+			indexable = append(indexable, entry)
+		}
+	}
+
+	files := make([]FileTopology, 0, len(indexable))
+	symbolTotal := 0
+	if err := s.streamTreeBlobs(ctx, gitDir, indexable, s.maxFileBytes, func(entry gitTreeEntry, content []byte) error {
+		ext, err := s.registry.Extract(ctx, entry.Path, content)
+		if err != nil || ext == nil {
+			return nil // Skip malformed/binary files gracefully without aborting whole tree index.
+		}
+		if ext.Symbols == nil {
+			ext.Symbols = []RepoMapSymbol{}
+		}
+		symbolTotal += len(ext.Symbols)
+		files = append(files, FileTopology{
+			Path:     entry.Path,
+			Language: ext.Language,
+			Symbols:  ext.Symbols,
+			Imports:  ext.Imports,
+			Refs:     ext.Refs,
+			ByteSize: int64(len(content)),
+		})
+		return nil
+	}); err != nil {
+		return nil, 0, err
+	}
+
+	return &RepoTopologySnapshot{
+		SchemaVersion: topologySchemaVersion,
+		RepoID:        repoID,
+		TreeSHA:       treeSHA,
+		Files:         files,
+	}, symbolTotal, nil
+}
+
+func filterTopologyByDenyGlobs(topo *RepoTopologySnapshot, denyGlobs []string) *RepoTopologySnapshot {
+	if topo == nil || len(denyGlobs) == 0 {
+		return topo
+	}
+	filtered := make([]FileTopology, 0, len(topo.Files))
+	for _, f := range topo.Files {
+		if IsReadPathDenied(f.Path, denyGlobs) {
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	return &RepoTopologySnapshot{
+		SchemaVersion: topo.SchemaVersion,
+		RepoID:        topo.RepoID,
+		TreeSHA:       topo.TreeSHA,
+		Files:         filtered,
+	}
+}
+
+func hasAdditionalGlobs(base, extra []string) bool {
+	if len(extra) == 0 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(base))
+	for _, g := range base {
+		if t := strings.TrimSpace(g); t != "" {
+			seen[t] = struct{}{}
+		}
+	}
+	for _, g := range extra {
+		if t := strings.TrimSpace(g); t != "" {
+			if _, ok := seen[t]; !ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sanitizeRepoSubpath(raw string) (string, error) {

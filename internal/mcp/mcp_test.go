@@ -421,6 +421,10 @@ func (h *mcpHarness) createIntent(repo *domain.Repository, user *domain.User, st
 
 func (h *mcpHarness) mintAllScopeVSC(repoID string, intentID *string, writeGlobs []string, maxTok *int64, maxRuns *int) (string, *domain.CapabilityToken) {
 	h.t.Helper()
+	maxSandboxes := 1
+	if maxRuns != nil && *maxRuns >= maxSandboxes {
+		maxSandboxes = *maxRuns + 1
+	}
 	res, err := h.tokens.MintCapabilityToken(h.ctx, auth.MintTokenRequest{
 		TokenKind:       domain.TokenKindAgentCapability,
 		OperatorID:      h.alice.ID,
@@ -435,9 +439,10 @@ func (h *mcpHarness) mintAllScopeVSC(repoID string, intentID *string, writeGlobs
 			domain.ScopeExecVerify,
 			domain.ScopeWriteTelemetry,
 		},
-		WritePathGlobs:      writeGlobs,
-		MaxTokens:           maxTok,
-		MaxVerificationRuns: maxRuns,
+		WritePathGlobs:         writeGlobs,
+		MaxTokens:              maxTok,
+		MaxVerificationRuns:    maxRuns,
+		MaxConcurrentSandboxes: maxSandboxes,
 	})
 	if err != nil {
 		h.t.Fatalf("mintAllScopeVSC: %v", err)
@@ -572,8 +577,8 @@ func TestDualModeTransportProtocolAndAuth(t *testing.T) {
 		t.Fatalf("expected io.verset/session_context in 2025 InitializeResult._meta, got %+v", initRes)
 	}
 	tools25, err := cs25.ListTools(h.ctx, nil)
-	if err != nil || len(tools25.Tools) != 10 {
-		t.Fatalf("2025 ListTools got %d tools (want 10), err=%v", len(tools25.Tools), err)
+	if err != nil || len(tools25.Tools) != 14 {
+		t.Fatalf("2025 ListTools got %d tools (want 14), err=%v", len(tools25.Tools), err)
 	}
 
 	// Another token vsc2 trying to hijack vsc1's Mcp-Session-Id must receive 403.
@@ -598,8 +603,8 @@ func TestDualModeTransportProtocolAndAuth(t *testing.T) {
 		t.Fatalf("expected empty session ID in 2026-07-28 stateless mode, got %q", cs26.ID())
 	}
 	tools26, err := cs26.ListTools(h.ctx, nil)
-	if err != nil || len(tools26.Tools) != 10 {
-		t.Fatalf("2026 stateless ListTools got %d tools (want 10), err=%v", len(tools26.Tools), err)
+	if err != nil || len(tools26.Tools) != 14 {
+		t.Fatalf("2026 stateless ListTools got %d tools (want 14), err=%v", len(tools26.Tools), err)
 	}
 	resSess, err := cs26.ReadResource(h.ctx, &sdkmcp.ReadResourceParams{URI: "verset://session/context"})
 	if err != nil || len(resSess.Contents) != 1 || !strings.Contains(resSess.Contents[0].Text, h.repoAlice.Slug()) {

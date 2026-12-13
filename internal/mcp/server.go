@@ -37,32 +37,47 @@ func clientIPFromCtx(ctx context.Context) string {
 	return ip
 }
 
-// Dependencies collects control-plane stores, engines, and adapters required by the MCP gateway.
-type Dependencies struct {
-	Config        *config.Config
-	Store         domain.Store
-	Blobs         domain.BlobStore
-	Tokens        *auth.TokenService
-	Engine        jjengine.Engine
-	Context       ContextProvider
-	Verifications VerificationTriggerer
-	External      ExternalContextProvider
-	Clock         func() time.Time
+// ServerConfig holds optional MCP server defaults and external context fetch policies.
+type ServerConfig struct {
+	DefaultVerifyRunner       string
+	ExternalFetchAllowlist    []string
+	ExternalFetchURLTemplates map[string]string
 }
 
-// Service implements Verset's dual-mode Streamable HTTP zero-trust MCP server.
+// Dependencies collects control-plane stores, engines, and adapters required by the MCP gateway.
+type Dependencies struct {
+	Config              *config.Config
+	ServerConfig        *ServerConfig
+	DefaultVerifyRunner string
+	Store               domain.Store
+	Blobs               domain.BlobStore
+	Tokens              *auth.TokenService
+	Engine              jjengine.Engine
+	Context             ContextProvider
+	Files               FileContentProvider
+	CodeOwners          CodeOwnersPort
+	Verifications       VerificationTriggerer
+	External            ExternalContextProvider
+	Clock               func() time.Time
+}
+
+// Service implements Verset's dual-mode Streamable HTTP and stdio zero-trust MCP server.
 type Service struct {
-	cfg           *config.Config
-	store         domain.Store
-	blobs         domain.BlobStore
-	tokens        *auth.TokenService
-	engine        jjengine.Engine
-	context       ContextProvider
-	verifications VerificationTriggerer
-	external      ExternalContextProvider
-	clock         func() time.Time
-	schemaCache   *sdkmcp.SchemaCache
-	versions      []string
+	cfg                 *config.Config
+	serverCfg           ServerConfig
+	defaultVerifyRunner domain.RunnerKind
+	store               domain.Store
+	blobs               domain.BlobStore
+	tokens              *auth.TokenService
+	engine              jjengine.Engine
+	context             ContextProvider
+	files               FileContentProvider
+	codeOwners          CodeOwnersPort
+	verifications       VerificationTriggerer
+	external            ExternalContextProvider
+	clock               func() time.Time
+	schemaCache         *sdkmcp.SchemaCache
+	versions            []string
 }
 
 // NewService validates required dependencies and constructs an MCP Service.
@@ -83,26 +98,69 @@ func NewService(deps Dependencies) (*Service, error) {
 	if clk == nil {
 		clk = func() time.Time { return time.Now().UTC() }
 	}
+
+	var sc ServerConfig
+	if deps.ServerConfig != nil {
+		sc = ServerConfig{
+			DefaultVerifyRunner:    strings.TrimSpace(deps.ServerConfig.DefaultVerifyRunner),
+			ExternalFetchAllowlist: slices.Clone(deps.ServerConfig.ExternalFetchAllowlist),
+		}
+		if len(deps.ServerConfig.ExternalFetchURLTemplates) > 0 {
+			sc.ExternalFetchURLTemplates = make(map[string]string, len(deps.ServerConfig.ExternalFetchURLTemplates))
+			for k, v := range deps.ServerConfig.ExternalFetchURLTemplates {
+				sc.ExternalFetchURLTemplates[k] = v
+			}
+		}
+	}
+	rawRunner := strings.TrimSpace(deps.DefaultVerifyRunner)
+	if rawRunner == "" {
+		rawRunner = sc.DefaultVerifyRunner
+	}
+	defaultRunner := domain.RunnerRootlessContainer
+	if rawRunner != "" {
+		rk := domain.RunnerKind(rawRunner)
+		if !rk.Valid() {
+			return nil, fmt.Errorf("%w: invalid DefaultVerifyRunner %q", domain.ErrInvalidInput, rawRunner)
+		}
+		defaultRunner = rk
+	}
+	sc.DefaultVerifyRunner = string(defaultRunner)
+
 	verifs := deps.Verifications
 	if verifs == nil {
-		verifs = NewDefaultVerificationTriggerer(deps.Store, deps.Tokens)
+		verifs = NewDefaultVerificationTriggererWithRunner(deps.Store, deps.Tokens, defaultRunner)
 	}
 	ext := deps.External
 	if ext == nil {
-		ext = NewDefaultExternalContextProvider(deps.Store)
+		if len(sc.ExternalFetchAllowlist) > 0 {
+			ext = NewDefaultExternalContextProviderWithFetch(deps.Store, ExternalFetchConfig{
+				Allowlist:    sc.ExternalFetchAllowlist,
+				URLTemplates: sc.ExternalFetchURLTemplates,
+			})
+		} else {
+			ext = NewDefaultExternalContextProvider(deps.Store)
+		}
+	}
+	co := deps.CodeOwners
+	if co == nil {
+		co = NewDefaultCodeOwnersProvider(deps.Config, deps.Store)
 	}
 
 	return &Service{
-		cfg:           deps.Config,
-		store:         deps.Store,
-		blobs:         deps.Blobs,
-		tokens:        deps.Tokens,
-		engine:        deps.Engine,
-		context:       deps.Context,
-		verifications: verifs,
-		external:      ext,
-		clock:         clk,
-		schemaCache:   sdkmcp.NewSchemaCache(),
+		cfg:                 deps.Config,
+		serverCfg:           sc,
+		defaultVerifyRunner: defaultRunner,
+		store:               deps.Store,
+		blobs:               deps.Blobs,
+		tokens:              deps.Tokens,
+		engine:              deps.Engine,
+		context:             deps.Context,
+		files:               deps.Files,
+		codeOwners:          co,
+		verifications:       verifs,
+		external:            ext,
+		clock:               clk,
+		schemaCache:         sdkmcp.NewSchemaCache(),
 		versions: []string{
 			ProtocolVersion20260728,
 			ProtocolVersion20251125,
@@ -112,8 +170,8 @@ func NewService(deps Dependencies) (*Service, error) {
 	}, nil
 }
 
-// NewMCPServer constructs an initialized go-sdk Server wired with all 7 Verset resources
-// and 10 tools using a shared schema cache for low-overhead stateless operation.
+// NewMCPServer constructs an initialized go-sdk Server wired with all 8 Verset resources,
+// 14 tools, and 3 prompts using a shared schema cache for low-overhead stateless operation.
 func (s *Service) NewMCPServer() *sdkmcp.Server {
 	srv := sdkmcp.NewServer(&sdkmcp.Implementation{
 		Name:    "verset",
@@ -126,6 +184,7 @@ func (s *Service) NewMCPServer() *sdkmcp.Server {
 		Capabilities: &sdkmcp.ServerCapabilities{
 			Resources: &sdkmcp.ResourceCapabilities{},
 			Tools:     &sdkmcp.ToolCapabilities{},
+			Prompts:   &sdkmcp.PromptCapabilities{},
 		},
 	})
 
@@ -140,13 +199,22 @@ func (s *Service) NewMCPServer() *sdkmcp.Server {
 			if err != nil || res == nil {
 				return res, err
 			}
-			if initRes, ok := res.(*sdkmcp.InitializeResult); ok {
+			switch r := res.(type) {
+			case *sdkmcp.InitializeResult:
 				if claims, hasClaims := auth.ClaimsFromContext(ctx); hasClaims {
 					summary := s.buildSessionContextSummary(ctx, claims)
-					if initRes.Meta == nil {
-						initRes.Meta = make(sdkmcp.Meta)
+					if r.Meta == nil {
+						r.Meta = make(sdkmcp.Meta)
 					}
-					initRes.Meta["io.verset/session_context"] = summary
+					r.Meta["io.verset/session_context"] = summary
+				}
+			case *sdkmcp.DiscoverResult:
+				if claims, hasClaims := auth.ClaimsFromContext(ctx); hasClaims {
+					summary := s.buildSessionContextSummary(ctx, claims)
+					if r.Meta == nil {
+						r.Meta = make(sdkmcp.Meta)
+					}
+					r.Meta["io.verset/session_context"] = summary
 				}
 			}
 			return res, nil
@@ -156,6 +224,7 @@ func (s *Service) NewMCPServer() *sdkmcp.Server {
 	s.registerResources(srv)
 	s.registerReadTools(srv)
 	s.registerWriteTools(srv)
+	s.registerPrompts(srv)
 	return srv
 }
 
@@ -364,6 +433,111 @@ func (s *Service) recordCrossRepoDeny(ctx context.Context, claims *domain.TokenC
 		MetadataJSON:      string(metaBytes),
 		CreatedAt:         domain.FormatUTC(s.clock()),
 	})
+}
+
+func (s *Service) enforceCostQuota(ctx context.Context, claims *domain.TokenClaims) *jsonrpc.Error {
+	qStore, ok := s.store.(domain.QuotaStore)
+	if !ok || claims == nil || claims.TokenID == "" {
+		return nil
+	}
+	tok, err := s.store.GetTokenByID(ctx, claims.TokenID)
+	if err != nil {
+		return mapDomainErr(err)
+	}
+	if tok.MaxCostUSD == nil || *tok.MaxCostUSD <= 0 {
+		return nil
+	}
+	spent, err := qStore.SumAgentRunCostForToken(ctx, tok.ID)
+	if err != nil {
+		return mapDomainErr(err)
+	}
+	if spent >= *tok.MaxCostUSD {
+		return newMCPError(CodeQuotaExceeded, "QUOTA_COST_EXCEEDED",
+			fmt.Sprintf("token USD cost quota exceeded: spent %.4f USD >= max %.4f USD", spent, *tok.MaxCostUSD),
+			map[string]any{
+				"spent_usd":    spent,
+				"max_cost_usd": *tok.MaxCostUSD,
+			})
+	}
+	return nil
+}
+
+func (s *Service) enforceSandboxQuota(ctx context.Context, claims *domain.TokenClaims) *jsonrpc.Error {
+	qStore, ok := s.store.(domain.QuotaStore)
+	if !ok || claims == nil || claims.TokenID == "" {
+		return nil
+	}
+	tok, err := s.store.GetTokenByID(ctx, claims.TokenID)
+	if err != nil {
+		return mapDomainErr(err)
+	}
+	if tok.MaxConcurrentSandboxes <= 0 {
+		return nil
+	}
+	active, err := qStore.CountActiveVerificationsForToken(ctx, tok.ID)
+	if err != nil {
+		return mapDomainErr(err)
+	}
+	if active >= tok.MaxConcurrentSandboxes {
+		return newMCPError(CodeQuotaExceeded, "QUOTA_SANDBOX_EXCEEDED",
+			fmt.Sprintf("concurrent sandbox quota exceeded: %d active >= max %d", active, tok.MaxConcurrentSandboxes),
+			map[string]any{
+				"active_sandboxes":         active,
+				"max_concurrent_sandboxes": tok.MaxConcurrentSandboxes,
+			})
+	}
+	return nil
+}
+
+// wouldCoalesceVerification reports whether a non-bypass verification trigger matches an already
+// pending (or recent passed) verification bundle for the exact same (stack, change, tree_sha, suite),
+// in which case no new sandbox is spawned.
+func (s *Service) wouldCoalesceVerification(ctx context.Context, repo *domain.Repository, stackID, jjChangeID, revID, targetSuite string, forceBypass bool) bool {
+	if forceBypass || repo == nil || s.store == nil {
+		return false
+	}
+	ch, err := s.store.GetChangeByJJID(ctx, repo.ID, jjChangeID)
+	if err != nil || ch == nil || ch.StackID != stackID {
+		return false
+	}
+	effectiveRevID := strings.TrimSpace(revID)
+	if effectiveRevID == "" {
+		if ch.CurrentRevisionID == nil || *ch.CurrentRevisionID == "" {
+			return false
+		}
+		effectiveRevID = *ch.CurrentRevisionID
+	}
+	rev, err := s.store.GetChangeRevisionByID(ctx, effectiveRevID)
+	if err != nil || rev == nil || rev.ChangeID != ch.ID {
+		return false
+	}
+	bundles, err := s.store.ListVerificationBundlesByChange(ctx, ch.ID)
+	if err != nil {
+		return false
+	}
+	debounceSec := 20
+	if pol, pErr := repo.Policy(); pErr == nil && pol.DebounceWindowSec > 0 {
+		debounceSec = pol.DebounceWindowSec
+	}
+	now := s.clock().UTC()
+	for i := range bundles {
+		b := &bundles[i]
+		if b.StackID != stackID || b.TreeSHA != rev.TreeSHA {
+			continue
+		}
+		if extractBundleSuite(b) != targetSuite {
+			continue
+		}
+		if b.Status == domain.VerificationPending {
+			return true
+		}
+		if b.Status == domain.VerificationPassed {
+			if createdAt, pErr := domain.ParseUTC(b.CreatedAt); pErr == nil && now.Sub(createdAt) <= time.Duration(debounceSec)*time.Second {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) reviewURL(repo *domain.Repository, stackID string) string {
