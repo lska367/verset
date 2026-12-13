@@ -7,12 +7,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/config"
 	"github.com/lska367/verset/internal/domain"
 	"github.com/lska367/verset/internal/store/sqlite"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 func runToken(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -82,7 +86,7 @@ func runTokenMint(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		ttl = parsed
 	}
 
-	_, store, err := openAndMigrateStore(ctx)
+	cfg, store, err := openAndMigrateStore(ctx)
 	if err != nil {
 		return err
 	}
@@ -110,13 +114,13 @@ func runTokenMint(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		if effRepo == "" {
 			effRepo = user.Username + "/sandbox"
 		}
-		repo, err := resolveOrBootstrapRepo(ctx, store, user, effRepo, *bootstrap)
+		repo, err := resolveOrBootstrapRepo(ctx, cfg, store, user, effRepo, *bootstrap)
 		if err != nil {
 			return err
 		}
 		repoID = &repo.ID
 	} else if strings.TrimSpace(*repoRef) != "" {
-		repo, err := resolveOrBootstrapRepo(ctx, store, user, strings.TrimSpace(*repoRef), *bootstrap)
+		repo, err := resolveOrBootstrapRepo(ctx, cfg, store, user, strings.TrimSpace(*repoRef), *bootstrap)
 		if err != nil {
 			return err
 		}
@@ -323,20 +327,36 @@ func resolveOrBootstrapAgent(ctx context.Context, store *sqlite.Store, ownerUser
 	return a, nil
 }
 
-func resolveOrBootstrapRepo(ctx context.Context, store *sqlite.Store, owner *domain.User, ref string, bootstrap bool) (*domain.Repository, error) {
+func resolveOrBootstrapRepo(ctx context.Context, cfg *config.Config, store *sqlite.Store, owner *domain.User, ref string, bootstrap bool) (*domain.Repository, error) {
 	if domain.ValidateUUIDv7(ref) {
-		return store.GetRepositoryByID(ctx, ref)
+		r, err := store.GetRepositoryByID(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		if bootstrap {
+			if err := ensureRepoStorageOnDisk(ctx, cfg, store, r); err != nil {
+				return nil, err
+			}
+		}
+		return r, nil
 	}
 	ownerSlug, name, ok := strings.Cut(ref, "/")
 	if !ok {
 		ownerSlug = owner.Username
 		name = ref
 	}
-	if strings.TrimSpace(ownerSlug) == "" || strings.TrimSpace(name) == "" {
+	ownerSlug = strings.TrimSpace(ownerSlug)
+	name = strings.TrimSpace(name)
+	if ownerSlug == "" || name == "" {
 		return nil, fmt.Errorf("%w: invalid repository slug %q", domain.ErrInvalidInput, ref)
 	}
 	r, err := store.GetRepositoryBySlug(ctx, ownerSlug, name)
 	if err == nil {
+		if bootstrap {
+			if err := ensureRepoStorageOnDisk(ctx, cfg, store, r); err != nil {
+				return nil, err
+			}
+		}
 		return r, nil
 	}
 	if !errors.Is(err, domain.ErrNotFound) || !bootstrap {
@@ -365,7 +385,37 @@ func resolveOrBootstrapRepo(ctx context.Context, store *sqlite.Store, owner *dom
 	if err := store.CreateRepository(ctx, r); err != nil {
 		return nil, err
 	}
+	if err := ensureRepoStorageOnDisk(ctx, cfg, store, r); err != nil {
+		// Roll back the freshly inserted metadata row so bootstrap never leaves an orphaned DB record without on-disk VCS storage.
+		_ = store.DeleteRepository(ctx, r.ID)
+		return nil, fmt.Errorf("bootstrap repository storage: %w", err)
+	}
 	return r, nil
+}
+
+func ensureRepoStorageOnDisk(ctx context.Context, cfg *config.Config, store *sqlite.Store, repo *domain.Repository) error {
+	if cfg == nil || repo == nil {
+		return nil
+	}
+	repoBase := filepath.Join(cfg.ReposDir(), repo.ID)
+	gitHead := filepath.Join(repoBase, "repo.git", "HEAD")
+	jjDir := filepath.Join(repoBase, "jj", ".jj")
+	_, gitErr := os.Stat(gitHead)
+	_, jjErr := os.Stat(jjDir)
+	if gitErr == nil && jjErr == nil {
+		return nil
+	}
+
+	exePath, _ := os.Executable()
+	engine, err := jjengine.NewEngine(ctx, cfg, store, jjengine.WithHookBinary(exePath))
+	if err != nil {
+		return err
+	}
+	branch := strings.TrimSpace(repo.DefaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	return engine.InitRepo(ctx, repo.ID, branch)
 }
 
 func splitCSV(raw string) []string {

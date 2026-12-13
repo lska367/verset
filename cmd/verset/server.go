@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 	"github.com/lska367/verset/internal/auth"
 	"github.com/lska367/verset/internal/config"
 	"github.com/lska367/verset/internal/context/repomap"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/events"
 	"github.com/lska367/verset/internal/hitl"
 	vmcp "github.com/lska367/verset/internal/mcp"
 	"github.com/lska367/verset/internal/store/sqlite"
@@ -98,6 +101,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return fmt.Errorf("init hook server: %w", err)
 	}
+	hookSrv.SecretScanner = auth.ScanFirstSecret
+	hookSrv.GlobalSecretScanEnabled = cfg.SecretScanEnabled
+	hookSrv.Store = store
 	if err := hookSrv.Start(sigCtx); err != nil {
 		return fmt.Errorf("start hook server: %w", err)
 	}
@@ -106,31 +112,58 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}()
 
 	tokenSvc := auth.NewTokenServiceFromStore(store)
-	verifyOrch := verify.NewOrchestrator(cfg, store, blobs, engine, nil, verify.WithTokenService(tokenSvc))
+	sessionSvc := auth.NewSessionService(store, store, store, auth.SessionServiceConfig{
+		TTL: time.Duration(cfg.SessionTTLSec) * time.Second,
+	})
+
+	attSigner, err := verify.LoadOrCreateAttestationSigner(cfg.EffectiveAttestationKeyPath())
+	if err != nil {
+		return fmt.Errorf("init attestation signer: %w", err)
+	}
+
+	verifyOrch := verify.NewOrchestrator(cfg, store, blobs, engine, nil,
+		verify.WithTokenService(tokenSvc),
+		verify.WithOrchestratorConfig(buildOrchestratorConfig(cfg, store, attSigner)),
+	)
 	defer func() {
 		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = verifyOrch.Shutdown(drainCtx)
 	}()
 
+	eventBroker := events.NewBroker()
+	webhookDispatcher := events.NewDispatcher(store)
+	eventSvc := events.NewService(store, eventBroker, webhookDispatcher)
+	defer func() {
+		eventSvc.Wait()
+		eventBroker.Close()
+	}()
+
 	hitlSvc, err := hitl.NewService(hitl.Dependencies{
-		Store:  store,
-		Auth:   tokenSvc,
-		Engine: engine,
+		Store:        store,
+		Auth:         tokenSvc,
+		Engine:       engine,
+		Blobs:        blobs,
+		Events:       eventSvc,
+		StackRebaser: api.NewJJStackRebaser(engine),
+		PatchApplier: engine,
+		AttestationVerifier: hitl.AttestationVerifierFunc(func(envelope []byte) error {
+			_, verifyErr := attSigner.VerifyDSSE(envelope)
+			return verifyErr
+		}),
+		CodeOwners: engine,
+		RepoPathResolver: func(repo *domain.Repository) string {
+			if repo == nil {
+				return ""
+			}
+			return repo.ID
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("init hitl service: %w", err)
 	}
 
-	mcpSvc, err := vmcp.NewService(vmcp.Dependencies{
-		Config:        cfg,
-		Store:         store,
-		Blobs:         blobs,
-		Tokens:        tokenSvc,
-		Engine:        engine,
-		Context:       newRepomapContextAdapter(repomapSvc),
-		Verifications: newVerifyTriggerAdapter(verifyOrch),
-	})
+	mcpSvc, err := newWiredMCPService(cfg, store, blobs, tokenSvc, engine, repomapSvc, verifyOrch)
 	if err != nil {
 		return fmt.Errorf("init mcp service: %w", err)
 	}
@@ -140,15 +173,22 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 
 	syncer := mirror.NewSyncer(cfg, store, engine)
+	metricsReg := api.NewMetricsRegistry()
 	apiRouter, err := api.NewRouter(api.Dependencies{
-		Config: cfg,
-		Store:  store,
-		Blobs:  blobs,
-		Engine: engine,
-		Tokens: tokenSvc,
-		HITL:   hitlSvc,
-		Verify: verifyOrch,
-		Mirror: syncer,
+		Config:            cfg,
+		Store:             store,
+		Blobs:             blobs,
+		Engine:            engine,
+		Tokens:            tokenSvc,
+		HITL:              hitlSvc,
+		Verify:            verifyOrch,
+		Mirror:            syncer,
+		Sessions:          sessionSvc,
+		SessionService:    sessionSvc,
+		Events:            eventSvc,
+		RepoMap:           repomapSvc,
+		AttestationSigner: attSigner,
+		Metrics:           metricsReg,
 	})
 	if err != nil {
 		return fmt.Errorf("init rest api router: %w", err)
@@ -157,6 +197,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	gwDeps := gitgw.GatewayDeps{
 		Config: cfg,
 		Repos:  store,
+		Access: store,
 		Users:  store,
 		Tokens: tokenSvc,
 		Audits: store,
@@ -197,6 +238,26 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		defer cancel()
 		_ = scheduler.Stop(drainCtx)
 	}()
+
+	var (
+		gcCancel context.CancelFunc
+		gcWG     sync.WaitGroup
+	)
+	if cfg.BlobGCIntervalSec > 0 {
+		var gcCtx context.Context
+		gcCtx, gcCancel = context.WithCancel(sigCtx)
+		gcInterval := time.Duration(cfg.BlobGCIntervalSec) * time.Second
+		gcGrace := time.Duration(cfg.BlobGCGraceSec) * time.Second
+		gcWG.Add(1)
+		go func() {
+			defer gcWG.Done()
+			runBlobGCLoop(gcCtx, blobs, store, gcInterval, gcGrace, logger)
+		}()
+		defer func() {
+			gcCancel()
+			gcWG.Wait()
+		}()
+	}
 
 	srv := &server{
 		cfg:        cfg,
@@ -332,11 +393,44 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("verify orchestrator shutdown: %w", err))
 	}
 	verifyCancel()
+	if gcCancel != nil {
+		gcCancel()
+		gcWG.Wait()
+	}
+	eventSvc.Wait()
+	eventBroker.Close()
 	if err := hookSrv.Close(); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("hook server shutdown: %w", err))
 	}
 
 	return errors.Join(shutdownErrs...)
+}
+
+func runBlobGCLoop(ctx context.Context, blobs *sqlite.BlobStore, store *sqlite.Store, interval, grace time.Duration, logger *slog.Logger) {
+	if blobs == nil || store == nil || interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			gcCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			deleted, err := blobs.GCUnreferencedBlobs(gcCtx, store, grace)
+			cancel()
+			if err != nil {
+				if !errors.Is(err, context.Canceled) && logger != nil {
+					logger.Warn("background blob gc failed", "error", err)
+				}
+				continue
+			}
+			if deleted > 0 && logger != nil {
+				logger.Info("background blob gc reclaimed unreferenced blobs", "deleted", deleted)
+			}
+		}
+	}
 }
 
 func (s *server) routes() http.Handler {

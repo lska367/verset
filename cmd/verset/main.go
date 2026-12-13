@@ -65,6 +65,54 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "gc":
+		if err := runGC(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset gc: %v\n", err)
+			return 1
+		}
+		return 0
+	case "user":
+		if err := runUser(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset user: %v\n", err)
+			return 1
+		}
+		return 0
+	case "ssh-key":
+		if err := runSSHKey(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset ssh-key: %v\n", err)
+			return 1
+		}
+		return 0
+	case "mcp":
+		if err := runMCP(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset mcp: %v\n", err)
+			return 1
+		}
+		return 0
+	case "stack":
+		if err := runStack(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset stack: %v\n", err)
+			return 1
+		}
+		return 0
+	case "intent":
+		if err := runIntent(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset intent: %v\n", err)
+			return 1
+		}
+		return 0
+	case "verify":
+		if err := runVerify(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset verify: %v\n", err)
+			return 1
+		}
+		return 0
+	case "release":
+		if err := runRelease(context.Background(), args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "verset release: %v\n", err)
+			return 1
+		}
+		return 0
 	case "internal-hook":
 		if err := runInternalHook(context.Background(), args[1:], os.Stdin, stdout, stderr); err != nil {
 			return 1
@@ -89,6 +137,14 @@ Commands:
   repo           Initialize and manage local Verset repositories
   mirror         Synchronize upstream Git mirror repositories
   token          Manage local capability tokens (vsc_*) and human CLI PATs (vsp_*)
+  gc             Garbage-collect unreferenced content-addressed storage blobs
+  user           Create, list, update passwords for, and delete local users
+  ssh-key        Add, list, and remove user SSH public keys
+  mcp            Serve the zero-trust MCP server over stdio for local AI agents
+  stack          Manage ChangeStacks via the Verset REST API
+  intent         Manage Intents and HITL-1 plan decisions via the Verset REST API
+  verify         Trigger verification runs and inspect DSSE attestations via API
+  release        List, create, and lock immutable releases via the Verset REST API
   internal-hook  Execute server-side Git hook RPC (invoked by bare repo hooks)
   version        Print Verset and Go toolchain version information
   help           Show this help message

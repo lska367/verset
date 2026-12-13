@@ -596,7 +596,7 @@ func TestCLISubcommands(t *testing.T) {
 	if code := run([]string{"migrate"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("migrate exit=%d stderr=%s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "schema_version=1") {
+	if !strings.Contains(stdout.String(), "schema_version=2") {
 		t.Fatalf("unexpected migrate output: %q", stdout.String())
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "db", "verset.db")); err != nil {
@@ -619,6 +619,12 @@ func TestCLISubcommands(t *testing.T) {
 	}
 	if !domain.ValidateUUIDv7(mintOut.TokenID) || !strings.HasPrefix(mintOut.PlaintextToken, "vsc_") {
 		t.Fatalf("unexpected mint output: %+v", mintOut)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "repos", mintOut.RepoID, "repo.git", "HEAD")); err != nil {
+		t.Fatalf("expected bootstrapped bare repo.git/HEAD on disk: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "repos", mintOut.RepoID, "jj", ".jj")); err != nil {
+		t.Fatalf("expected bootstrapped jj/.jj on disk: %v", err)
 	}
 
 	// second token mint reuses bootstrapped records and supports human_cli_pat (vsp_).
@@ -1126,6 +1132,7 @@ func TestGoldenPath2_MCPAgentWorkflowE2E(t *testing.T) {
 		"VERSET_BASE_URL="+baseURL,
 		"VERSET_SQLITE_BUSY_TIMEOUT_MS=10000",
 		"VERSET_MIRROR_DEFAULT_INTERVAL=0",
+		"VERSET_VERIFY_RUNNER=rootless_container",
 		"VERSET_LOG_LEVEL=info",
 	)
 
@@ -1918,6 +1925,7 @@ func TestM4_FullStackRESTHITLMCPVerifyMergeE2E(t *testing.T) {
 		"VERSET_BASE_URL="+baseURL,
 		"VERSET_SQLITE_BUSY_TIMEOUT_MS=10000",
 		"VERSET_MIRROR_DEFAULT_INTERVAL=0",
+		"VERSET_VERIFY_RUNNER=rootless_container",
 		"VERSET_LOG_LEVEL=info",
 	)
 
