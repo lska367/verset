@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lska367/verset/internal/auth"
 	"github.com/lska367/verset/internal/domain"
 	"github.com/lska367/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/vcs/mirror"
 )
 
 var validSlugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -76,17 +78,25 @@ func (s *Router) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 type createRepoRequest struct {
-	OwnerSlug         string                 `json:"owner_slug"`
-	Name              string                 `json:"name"`
-	Description       string                 `json:"description"`
-	Visibility        domain.RepoVisibility  `json:"visibility"`
-	DefaultBranch     string                 `json:"default_branch"`
-	Policy            map[string]any         `json:"policy"`
-	MirrorEnabled     bool                   `json:"mirror_enabled"`
-	MirrorUpstreamURL *string                `json:"mirror_upstream_url"`
-	MirrorAuthKind    domain.MirrorAuthKind  `json:"mirror_auth_kind"`
-	MirrorAuthRef     *string                `json:"mirror_auth_ref"`
-	MirrorIntervalSec int                    `json:"mirror_interval_sec"`
+	OwnerSlug                 string                `json:"owner_slug"`
+	OrgID                     *string               `json:"org_id"`
+	Name                      string                `json:"name"`
+	Description               string                `json:"description"`
+	Visibility                domain.RepoVisibility `json:"visibility"`
+	DefaultBranch             string                `json:"default_branch"`
+	Policy                    map[string]any        `json:"policy"`
+	MirrorEnabled             bool                  `json:"mirror_enabled"`
+	MirrorUpstreamURL         *string               `json:"mirror_upstream_url"`
+	MirrorProvider            string                `json:"mirror_provider"`
+	MirrorUpstreamTrunkBranch string                `json:"mirror_upstream_trunk_branch"`
+	MirrorAuthKind            domain.MirrorAuthKind `json:"mirror_auth_kind"`
+	MirrorAuthRef             *string               `json:"mirror_auth_ref"`
+	MirrorAuthCredentialRef   *string               `json:"mirror_auth_credential_ref"`
+	MirrorWebhookSecretRef    string                `json:"mirror_webhook_secret_ref"`
+	MirrorIntervalSec         int                   `json:"mirror_interval_sec"`
+	MirrorSyncIntervalSec     int                   `json:"mirror_sync_interval_sec"`
+	MirrorBidirectional       bool                  `json:"mirror_bidirectional"`
+	MirrorRemoteAPIBase       string                `json:"mirror_remote_api_base"`
 }
 
 func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) {
@@ -112,17 +122,45 @@ func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 
 	owner := act.User
 	ownerSlug := strings.TrimSpace(req.OwnerSlug)
-	if ownerSlug != "" && ownerSlug != act.User.Username {
-		if act.User.Role != domain.UserRoleAdmin {
-			writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "only admins can create repositories under another owner_slug")
-			return
-		}
-		targetOwner, err := s.store.GetUserByUsername(ctx, ownerSlug)
+	orgIDPtr := strPtrOpt(req.OrgID)
+	finalOwnerSlug := owner.Username
+
+	if orgIDPtr != nil && s.orgStore != nil {
+		org, err := s.orgStore.GetOrganizationByID(ctx, *orgIDPtr)
 		if err != nil {
 			mapAndWriteError(w, r, err)
 			return
 		}
-		owner = targetOwner
+		if !s.canManageOrg(ctx, act.User, org.OrgID) {
+			writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "organization owner or maintainer privileges required to create repositories in this organization")
+			return
+		}
+		finalOwnerSlug = org.Slug
+	} else if ownerSlug != "" && ownerSlug != act.User.Username {
+		// Allow creating under an organization slug if actor manages that org.
+		if s.orgStore != nil {
+			if org, orgErr := s.orgStore.GetOrganizationBySlug(ctx, ownerSlug); orgErr == nil && org != nil {
+				if !s.canManageOrg(ctx, act.User, org.OrgID) {
+					writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "organization owner or maintainer privileges required to create repositories in this organization")
+					return
+				}
+				orgIDPtr = &org.OrgID
+				finalOwnerSlug = org.Slug
+			}
+		}
+		if orgIDPtr == nil {
+			if act.User.Role != domain.UserRoleAdmin {
+				writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "only admins can create repositories under another owner_slug")
+				return
+			}
+			targetOwner, err := s.store.GetUserByUsername(ctx, ownerSlug)
+			if err != nil {
+				mapAndWriteError(w, r, err)
+				return
+			}
+			owner = targetOwner
+			finalOwnerSlug = targetOwner.Username
+		}
 	}
 
 	vis := req.Visibility
@@ -147,6 +185,10 @@ func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid mirror_auth_kind")
 		return
 	}
+	authRef := strPtrOpt(req.MirrorAuthRef)
+	if authRef == nil {
+		authRef = strPtrOpt(req.MirrorAuthCredentialRef)
+	}
 	if req.MirrorEnabled && (req.MirrorUpstreamURL == nil || strings.TrimSpace(*req.MirrorUpstreamURL) == "") {
 		writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "mirror_upstream_url is required when mirror_enabled is true")
 		return
@@ -163,8 +205,8 @@ func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 	}
 	policyBytes, _ := json.Marshal(pol)
 
-	if existing, err := s.store.GetRepositoryBySlug(ctx, owner.Username, name); err == nil && existing != nil {
-		writeProblem(w, r, http.StatusConflict, "CONFLICT", fmt.Sprintf("repository %s/%s already exists", owner.Username, name))
+	if existing, err := s.store.GetRepositoryBySlug(ctx, finalOwnerSlug, name); err == nil && existing != nil {
+		writeProblem(w, r, http.StatusConflict, "CONFLICT", fmt.Sprintf("repository %s/%s already exists", finalOwnerSlug, name))
 		return
 	} else if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		mapAndWriteError(w, r, err)
@@ -178,29 +220,38 @@ func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 	}
 
 	now := domain.FormatUTC(s.nowFn())
-	interval := req.MirrorIntervalSec
+	interval := req.MirrorSyncIntervalSec
+	if interval <= 0 {
+		interval = req.MirrorIntervalSec
+	}
 	if interval <= 0 {
 		interval = 300
 	}
 	repo := &domain.Repository{
-		ID:                repoID,
-		OwnerID:           owner.ID,
-		OwnerSlug:         owner.Username,
-		Name:              name,
-		Description:       strings.TrimSpace(req.Description),
-		Visibility:        vis,
-		DefaultBranch:     branch,
-		StorageRelPath:    "repos/" + repoID,
-		AgentsMDCached:    "",
-		PolicyJSON:        string(policyBytes),
-		MirrorEnabled:     req.MirrorEnabled,
-		MirrorUpstreamURL: strPtrOpt(req.MirrorUpstreamURL),
-		MirrorAuthKind:    authKind,
-		MirrorAuthRef:     strPtrOpt(req.MirrorAuthRef),
-		MirrorIntervalSec: interval,
-		MirrorLastStatus:  domain.MirrorSyncNever,
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		ID:                        repoID,
+		OwnerID:                   owner.ID,
+		OwnerSlug:                 finalOwnerSlug,
+		OrgID:                     orgIDPtr,
+		Name:                      name,
+		Description:               strings.TrimSpace(req.Description),
+		Visibility:                vis,
+		DefaultBranch:             branch,
+		StorageRelPath:            "repos/" + repoID,
+		AgentsMDCached:            "",
+		PolicyJSON:                string(policyBytes),
+		MirrorEnabled:             req.MirrorEnabled,
+		MirrorUpstreamURL:         strPtrOpt(req.MirrorUpstreamURL),
+		MirrorProvider:            strings.ToLower(strings.TrimSpace(req.MirrorProvider)),
+		MirrorUpstreamTrunkBranch: strings.TrimSpace(req.MirrorUpstreamTrunkBranch),
+		MirrorAuthKind:            authKind,
+		MirrorAuthRef:             authRef,
+		MirrorWebhookSecretRef:    strings.TrimSpace(req.MirrorWebhookSecretRef),
+		MirrorIntervalSec:         interval,
+		MirrorBidirectional:       req.MirrorBidirectional,
+		MirrorRemoteAPIBase:       strings.TrimSpace(req.MirrorRemoteAPIBase),
+		MirrorLastStatus:          domain.MirrorSyncNever,
+		CreatedAt:                 now,
+		UpdatedAt:                 now,
 	}
 
 	if err := s.store.CreateRepository(ctx, repo); err != nil {
@@ -222,7 +273,7 @@ func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 		ResourceID:   &repo.ID,
 		Outcome:      domain.AuditOutcomeSucceeded,
 		ClientIP:     strPtrIfNonEmpty(clientIP(r)),
-		RequestID:    strPtrIfNonEmpty(r.Header.Get("X-Request-ID")),
+		RequestID:    strPtrIfNonEmpty(auth.RequestIDFromContext(ctx)),
 		MetadataJSON: mustMarshalJSONObject(map[string]any{"slug": repo.Slug(), "visibility": repo.Visibility}),
 		CreatedAt:    now,
 	})
@@ -259,6 +310,39 @@ func (s *Router) handleListRepositories(w http.ResponseWriter, r *http.Request) 
 		mapAndWriteError(w, r, err)
 		return
 	}
+
+	if s.repoAdmin != nil && act.User != nil {
+		accessible, err := s.repoAdmin.ListRepositoriesAccessibleByUser(ctx, act.User.ID, act.User.Role == domain.UserRoleAdmin)
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+		startIdx := 0
+		if cursor != "" {
+			startIdx = len(accessible)
+			for i, rp := range accessible {
+				if rp.ID < cursor {
+					startIdx = i
+					break
+				}
+			}
+		}
+		endIdx := startIdx + limit
+		nextCursor := ""
+		if endIdx < len(accessible) {
+			nextCursor = accessible[endIdx-1].ID
+		} else {
+			endIdx = len(accessible)
+		}
+		items := make([]repoResponse, 0, endIdx-startIdx)
+		for i := startIdx; i < endIdx; i++ {
+			rp := accessible[i]
+			items = append(items, makeRepoResponse(&rp))
+		}
+		writeJSON(w, http.StatusOK, newPageResponse(items, nextCursor))
+		return
+	}
+
 	repos, nextCursor, err := s.store.ListRepositories(ctx, cursor, limit)
 	if err != nil {
 		mapAndWriteError(w, r, err)
@@ -293,7 +377,7 @@ func (s *Router) handlePatchRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	act, _ := actorFromContext(ctx)
-	if !canAdministerRepo(act.User, repo) {
+	if !s.canAdministerRepo(ctx, act, repo) {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "only repository owner or admin can update repository settings")
 		return
 	}
@@ -364,7 +448,7 @@ func (s *Router) handlePatchRepository(w http.ResponseWriter, r *http.Request) {
 		ResourceID:   &updated.ID,
 		Outcome:      domain.AuditOutcomeSucceeded,
 		ClientIP:     strPtrIfNonEmpty(clientIP(r)),
-		RequestID:    strPtrIfNonEmpty(r.Header.Get("X-Request-ID")),
+		RequestID:    strPtrIfNonEmpty(auth.RequestIDFromContext(ctx)),
 		MetadataJSON: updated.PolicyJSON,
 		CreatedAt:    updated.UpdatedAt,
 	})
@@ -372,20 +456,73 @@ func (s *Router) handlePatchRepository(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, makeRepoResponse(&updated))
 }
 
+func (s *Router) handleDeleteRepository(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	if !s.canAdministerRepo(ctx, act, repo) {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "only repository owner or admin can delete repository")
+		return
+	}
+	if s.repoAdmin == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "repository administration store is not available")
+		return
+	}
+
+	repoID := repo.ID
+	repoSlug := repo.Slug()
+	if err := s.repoAdmin.DeleteRepository(ctx, repoID); err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	_ = s.store.AppendAuditEvent(ctx, &domain.AuditEvent{
+		ID:           domain.MustNewID(),
+		RepoID:       nil,
+		ActorUserID:  strPtrIfNonEmpty(act.UserID()),
+		EventType:    "repo.deleted",
+		Severity:     domain.AuditSeverityWarning,
+		ResourceType: "repository",
+		ResourceID:   &repoID,
+		Outcome:      domain.AuditOutcomeSucceeded,
+		ClientIP:     strPtrIfNonEmpty(clientIP(r)),
+		RequestID:    strPtrIfNonEmpty(auth.RequestIDFromContext(ctx)),
+		MetadataJSON: mustMarshalJSONObject(map[string]any{"repo_id": repoID, "slug": repoSlug}),
+		CreatedAt:    domain.FormatUTC(s.nowFn()),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"repo_id": repoID,
+		"slug":    repoSlug,
+	})
+}
+
 type updateMirrorRequest struct {
-	MirrorEnabled       *bool                 `json:"mirror_enabled"`
-	Enabled             *bool                 `json:"enabled"`
-	MirrorUpstreamURL   *string               `json:"mirror_upstream_url"`
-	UpstreamURL         *string               `json:"upstream_url"`
-	MirrorAuthKind      domain.MirrorAuthKind `json:"mirror_auth_kind"`
-	AuthKind            domain.MirrorAuthKind `json:"auth_kind"`
-	MirrorAuthRef       *string               `json:"mirror_auth_ref"`
-	AuthCredentialRef   *string               `json:"auth_credential_ref"`
-	MirrorIntervalSec   int                   `json:"mirror_interval_sec"`
-	SyncInterval        string                `json:"sync_interval"`
-	Provider            string                `json:"provider"`
-	UpstreamTrunkBranch string                `json:"upstream_trunk_branch"`
-	WebhookSecretRef    *string               `json:"webhook_secret_ref"`
+	MirrorEnabled             *bool                 `json:"mirror_enabled"`
+	Enabled                   *bool                 `json:"enabled"`
+	MirrorUpstreamURL         *string               `json:"mirror_upstream_url"`
+	UpstreamURL               *string               `json:"upstream_url"`
+	MirrorProvider            *string               `json:"mirror_provider"`
+	Provider                  *string               `json:"provider"`
+	MirrorUpstreamTrunkBranch *string               `json:"mirror_upstream_trunk_branch"`
+	UpstreamTrunkBranch       *string               `json:"upstream_trunk_branch"`
+	MirrorAuthKind            domain.MirrorAuthKind `json:"mirror_auth_kind"`
+	AuthKind                  domain.MirrorAuthKind `json:"auth_kind"`
+	MirrorAuthRef             *string               `json:"mirror_auth_ref"`
+	MirrorAuthCredentialRef   *string               `json:"mirror_auth_credential_ref"`
+	AuthCredentialRef         *string               `json:"auth_credential_ref"`
+	MirrorWebhookSecretRef    *string               `json:"mirror_webhook_secret_ref"`
+	WebhookSecretRef          *string               `json:"webhook_secret_ref"`
+	MirrorIntervalSec         int                   `json:"mirror_interval_sec"`
+	MirrorSyncIntervalSec     int                   `json:"mirror_sync_interval_sec"`
+	SyncInterval              string                `json:"sync_interval"`
+	MirrorBidirectional       *bool                 `json:"mirror_bidirectional"`
+	Bidirectional             *bool                 `json:"bidirectional"`
+	MirrorRemoteAPIBase       *string               `json:"mirror_remote_api_base"`
+	RemoteAPIBase             *string               `json:"remote_api_base"`
 }
 
 func (s *Router) handleUpdateMirror(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +533,7 @@ func (s *Router) handleUpdateMirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	act, _ := actorFromContext(ctx)
-	if !canAdministerRepo(act.User, repo) {
+	if !s.canAdministerRepo(ctx, act, repo) {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "only repository owner or admin can configure mirror")
 		return
 	}
@@ -431,12 +568,18 @@ func (s *Router) handleUpdateMirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authRef := strPtrOpt(req.MirrorAuthRef)
+	authRef := strPtrOpt(req.MirrorAuthCredentialRef)
+	if authRef == nil {
+		authRef = strPtrOpt(req.MirrorAuthRef)
+	}
 	if authRef == nil {
 		authRef = strPtrOpt(req.AuthCredentialRef)
 	}
 
-	intervalSec := req.MirrorIntervalSec
+	intervalSec := req.MirrorSyncIntervalSec
+	if intervalSec <= 0 {
+		intervalSec = req.MirrorIntervalSec
+	}
 	if intervalSec <= 0 && strings.TrimSpace(req.SyncInterval) != "" {
 		rawInterval := strings.TrimSpace(req.SyncInterval)
 		if secInt, err := strconv.Atoi(rawInterval); err == nil {
@@ -476,11 +619,42 @@ func (s *Router) handleUpdateMirror(w http.ResponseWriter, r *http.Request) {
 	if intervalSec > 0 {
 		updated.MirrorIntervalSec = intervalSec
 	}
+
+	// Persist all G7 mirror metadata fields without silently dropping any field.
+	if req.MirrorProvider != nil {
+		updated.MirrorProvider = strings.ToLower(strings.TrimSpace(*req.MirrorProvider))
+	} else if req.Provider != nil {
+		updated.MirrorProvider = strings.ToLower(strings.TrimSpace(*req.Provider))
+	}
+	if req.MirrorUpstreamTrunkBranch != nil {
+		updated.MirrorUpstreamTrunkBranch = strings.TrimSpace(*req.MirrorUpstreamTrunkBranch)
+	} else if req.UpstreamTrunkBranch != nil {
+		updated.MirrorUpstreamTrunkBranch = strings.TrimSpace(*req.UpstreamTrunkBranch)
+	}
+	if req.MirrorWebhookSecretRef != nil {
+		updated.MirrorWebhookSecretRef = strings.TrimSpace(*req.MirrorWebhookSecretRef)
+	} else if req.WebhookSecretRef != nil {
+		updated.MirrorWebhookSecretRef = strings.TrimSpace(*req.WebhookSecretRef)
+	}
+	if req.MirrorBidirectional != nil {
+		updated.MirrorBidirectional = *req.MirrorBidirectional
+	} else if req.Bidirectional != nil {
+		updated.MirrorBidirectional = *req.Bidirectional
+	}
+	if req.MirrorRemoteAPIBase != nil {
+		updated.MirrorRemoteAPIBase = strings.TrimSpace(*req.MirrorRemoteAPIBase)
+	} else if req.RemoteAPIBase != nil {
+		updated.MirrorRemoteAPIBase = strings.TrimSpace(*req.RemoteAPIBase)
+	}
+
 	updated.UpdatedAt = domain.FormatUTC(s.nowFn())
 
 	if err := s.store.UpdateRepository(ctx, &updated); err != nil {
 		mapAndWriteError(w, r, err)
 		return
+	}
+	if refreshed, rErr := s.store.GetRepositoryByID(ctx, repo.ID); rErr == nil && refreshed != nil {
+		updated = *refreshed
 	}
 	writeJSON(w, http.StatusOK, makeRepoResponse(&updated))
 }
@@ -493,7 +667,7 @@ func (s *Router) handleSyncMirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	act, _ := actorFromContext(ctx)
-	if !canAdministerRepo(act.User, repo) {
+	if !s.canAdministerRepo(ctx, act, repo) {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "only repository owner or admin can trigger mirror sync")
 		return
 	}
@@ -507,6 +681,94 @@ func (s *Router) handleSyncMirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+type pushMirrorRequest struct {
+	Mode              string `json:"mode"` // "trunk" (default) | "stack"
+	StackID           string `json:"stack_id"`
+	Title             string `json:"title"`
+	Body              string `json:"body"`
+	CommitStatus      string `json:"commit_status"`
+	StatusContext     string `json:"status_context"`
+	StatusDescription string `json:"status_description"`
+	TargetURL         string `json:"target_url"`
+	Draft             bool   `json:"draft"`
+}
+
+func (s *Router) handlePushMirror(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	if !s.canAdministerRepo(ctx, act, repo) {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "only repository owner or admin can trigger bidirectional mirror push")
+		return
+	}
+	if s.mirror == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "mirror syncer is not configured")
+		return
+	}
+
+	var req pushMirrorRequest
+	if err := decodeOptionalJSON(w, r, &req, defaultMaxJSONBodyBytes); err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+
+	stackID := strings.TrimSpace(req.StackID)
+	if stackID != "" || strings.EqualFold(strings.TrimSpace(req.Mode), "stack") {
+		if stackID == "" {
+			writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "stack_id is required when mode is stack")
+			return
+		}
+		stack, err := s.store.GetStackByID(ctx, stackID)
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+		if stack.RepoID != repo.ID {
+			writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "stack not found in repository")
+			return
+		}
+		changes, err := s.store.ListChangesByStack(ctx, stack.ID)
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+		summary := &mirror.UpstreamSyncSummary{
+			Title:             strings.TrimSpace(req.Title),
+			Body:              strings.TrimSpace(req.Body),
+			CommitStatus:      strings.TrimSpace(req.CommitStatus),
+			StatusContext:     strings.TrimSpace(req.StatusContext),
+			StatusDescription: strings.TrimSpace(req.StatusDescription),
+			TargetURL:         strings.TrimSpace(req.TargetURL),
+			Draft:             req.Draft,
+		}
+		res, err := s.mirror.SyncStackToUpstream(ctx, repo, stack, changes, summary)
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	if err := s.mirror.PushTrunk(ctx, repo); err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	upstreamBranch := strings.TrimSpace(repo.MirrorUpstreamTrunkBranch)
+	if upstreamBranch == "" {
+		upstreamBranch = repo.DefaultBranch
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pushed":          true,
+		"local_branch":    repo.DefaultBranch,
+		"upstream_branch": upstreamBranch,
+	})
 }
 
 func mergeRepoPolicyMap(base domain.RepoPolicy, m map[string]any) (domain.RepoPolicy, error) {
@@ -531,6 +793,21 @@ func mergeRepoPolicyMap(base domain.RepoPolicy, m map[string]any) (domain.RepoPo
 	}
 	if v, ok := m["allow_clean_agents_md_edit"].(bool); ok {
 		out.AllowCleanAgentsMDEdit = v
+	}
+	if v, ok := m["require_attestation_on_merge"].(bool); ok {
+		out.RequireAttestationOnMerge = v
+	}
+	if v, ok := m["require_codeowners"].(bool); ok {
+		out.RequireCodeOwners = v
+	}
+	if v, exists := m["secret_scan_push_enabled"]; exists {
+		if v == nil {
+			out.SecretScanPushEnabled = nil
+		} else if b, ok := v.(bool); ok {
+			out.SecretScanPushEnabled = &b
+		} else {
+			return domain.RepoPolicy{}, fmt.Errorf("%w: secret_scan_push_enabled must be boolean or null", domain.ErrInvalidInput)
+		}
 	}
 	if v, ok := m["debounce_window_sec"]; ok {
 		switch num := v.(type) {
@@ -559,6 +836,13 @@ func mergeRepoPolicyMap(base domain.RepoPolicy, m map[string]any) (domain.RepoPo
 			return domain.RepoPolicy{}, err
 		}
 		out.ProtectedBranches = branches
+	}
+	if v, ok := m["read_deny_path_globs"]; ok {
+		globs, err := anyToStringSlice(v, "read_deny_path_globs")
+		if err != nil {
+			return domain.RepoPolicy{}, err
+		}
+		out.ReadDenyPathGlobs = globs
 	}
 	return out, nil
 }

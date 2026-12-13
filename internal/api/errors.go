@@ -10,6 +10,7 @@ import (
 
 	"github.com/lska367/verset/internal/auth"
 	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/events"
 	"github.com/lska367/verset/internal/vcs/jjengine"
 	"github.com/lska367/verset/internal/vcs/mirror"
 )
@@ -140,12 +141,16 @@ func mapAndWriteError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, domain.ErrTokenExpired),
 		errors.Is(err, domain.ErrTokenRevoked):
 		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", msg)
+	case errors.Is(err, auth.ErrCSRFInvalid):
+		writeProblem(w, r, http.StatusForbidden, "CSRF_TOKEN_INVALID", msg)
 	case errors.Is(err, domain.ErrTaintedForbidden):
 		writeProblem(w, r, http.StatusForbidden, "POLICY_TAINT_BLOCKED", msg)
 	case errors.Is(err, domain.ErrPathDenied):
 		writeProblem(w, r, http.StatusForbidden, "PATH_SCOPE_DENIED", msg)
 	case errors.Is(err, domain.ErrSelfApprovalForbidden):
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN_SELF_APPROVAL", msg)
+	case errors.Is(err, mirror.ErrMirrorPushDisabled):
+		writeProblem(w, r, http.StatusForbidden, "MIRROR_PUSH_DISABLED", msg)
 	case errors.Is(err, jjengine.ErrBranchProtected),
 		errors.Is(err, jjengine.ErrSymlinkEscape):
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", msg)
@@ -159,10 +164,22 @@ func mapAndWriteError(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		}
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", msg)
-	case errors.Is(err, domain.ErrBudgetExceeded):
+	case errors.Is(err, domain.ErrBudgetExceeded),
+		errors.Is(err, domain.ErrQuotaCostExceeded),
+		errors.Is(err, domain.ErrQuotaSandboxExceeded):
 		writeProblem(w, r, http.StatusTooManyRequests, "QUOTA_EXCEEDED", msg)
 	case errors.Is(err, domain.ErrNotFound):
 		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", msg)
+	case errors.Is(err, domain.ErrReleaseImmutable):
+		writeProblem(w, r, http.StatusConflict, "RELEASE_IMMUTABLE", msg)
+	case errors.Is(err, domain.ErrCodeOwnerRequired):
+		writeProblem(w, r, http.StatusConflict, "CODEOWNER_APPROVAL_REQUIRED", msg)
+	case errors.Is(err, domain.ErrAttestationInvalid):
+		writeProblem(w, r, http.StatusUnprocessableEntity, "ATTESTATION_INVALID", msg)
+	case errors.Is(err, domain.ErrSecretDetected):
+		writeProblem(w, r, http.StatusUnprocessableEntity, "SECRET_DETECTED", msg)
+	case errors.Is(err, events.ErrSSRFBlocked):
+		writeProblem(w, r, http.StatusBadRequest, "SSRF_BLOCKED", msg)
 	case errors.Is(err, jjengine.ErrMergeGateFailed):
 		writeProblem(w, r, http.StatusConflict, "MERGE_GATE_FAILED", msg)
 	case errors.Is(err, jjengine.ErrRevisionConflict),
@@ -177,7 +194,8 @@ func mapAndWriteError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, jjengine.ErrLockTimeout):
 		writeProblem(w, r, http.StatusServiceUnavailable, "LOCK_TIMEOUT", msg)
 	case errors.Is(err, domain.ErrInvalidInput),
-		errors.Is(err, mirror.ErrInvalidMirrorAuth):
+		errors.Is(err, mirror.ErrInvalidMirrorAuth),
+		errors.Is(err, mirror.ErrMirrorProviderUnsupported):
 		writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", msg)
 	default:
 		writeProblem(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error")

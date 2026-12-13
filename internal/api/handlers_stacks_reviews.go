@@ -376,6 +376,7 @@ type createCommentHTTPRequest struct {
 	AnchorHunkHash   *string                `json:"anchor_hunk_hash"`
 	BodyMarkdown     string                 `json:"body_markdown"`
 	Severity         domain.CommentSeverity `json:"severity"`
+	SuggestedPatch   string                 `json:"suggested_patch"`
 }
 
 func (s *Router) handleCreateComment(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +407,7 @@ func (s *Router) handleCreateComment(w http.ResponseWriter, r *http.Request) {
 		AnchorHunkHash:   strPtrOpt(req.AnchorHunkHash),
 		BodyMarkdown:     req.BodyMarkdown,
 		Severity:         req.Severity,
+		SuggestedPatch:   req.SuggestedPatch,
 		Meta: hitl.ActorMeta{
 			ClientIP:  clientIP(r),
 			RequestID: auth.RequestIDFromContext(ctx),
@@ -597,4 +599,161 @@ func (s *Router) handleMergeStack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+type closeStackHTTPRequest struct {
+	Reason string `json:"reason"`
+}
+
+func (s *Router) handleCloseStack(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	if act.User == nil {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human user required")
+		return
+	}
+	stackID := strings.TrimSpace(chi.URLParam(r, "stack_id"))
+
+	var req closeStackHTTPRequest
+	if err := decodeOptionalJSON(w, r, &req, defaultMaxJSONBodyBytes); err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+
+	updated, err := s.hitl.CloseStack(ctx, repo, stackID, act.User.ID, req.Reason)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stackResponse{
+		ChangeStack: *updated,
+		StackID:     updated.ID,
+		Stack:       updated,
+	})
+}
+
+func (s *Router) handleReopenStack(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	if act.User == nil {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human user required")
+		return
+	}
+	stackID := strings.TrimSpace(chi.URLParam(r, "stack_id"))
+
+	updated, err := s.hitl.ReopenStack(ctx, repo, stackID, act.User.ID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stackResponse{
+		ChangeStack: *updated,
+		StackID:     updated.ID,
+		Stack:       updated,
+	})
+}
+
+func (s *Router) handleRebaseStack(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	if act.User == nil {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human user required")
+		return
+	}
+	stackID := strings.TrimSpace(chi.URLParam(r, "stack_id"))
+
+	res, err := s.hitl.RebaseStack(ctx, repo, stackID, act.User.ID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type selectBestOfNHTTPRequest struct {
+	IntentID string `json:"intent_id"`
+	Rank     *int   `json:"rank"`
+}
+
+func (s *Router) handleSelectBestOfNStack(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	if act.User == nil {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human user required")
+		return
+	}
+	stackID := strings.TrimSpace(chi.URLParam(r, "stack_id"))
+
+	var req selectBestOfNHTTPRequest
+	if err := decodeOptionalJSON(w, r, &req, defaultMaxJSONBodyBytes); err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	intentID := strings.TrimSpace(req.IntentID)
+	if intentID == "" {
+		if st, err := s.store.GetStackByID(ctx, stackID); err == nil && st != nil && st.IntentID != nil {
+			intentID = strings.TrimSpace(*st.IntentID)
+		}
+	}
+
+	selected, err := s.hitl.SelectBestOfNStack(ctx, repo, intentID, stackID, req.Rank, act.User.ID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stackResponse{
+		ChangeStack: *selected,
+		StackID:     selected.ID,
+		Stack:       selected,
+	})
+}
+
+func (s *Router) handleApplySuggestedChange(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	if act.User == nil {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human user required")
+		return
+	}
+	commentID := strings.TrimSpace(chi.URLParam(r, "comment_id"))
+
+	rev, err := s.hitl.ApplySuggestedChange(ctx, repo, commentID, act.User.ID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		*domain.ChangeRevision
+		CommentID string                 `json:"comment_id"`
+		Revision  *domain.ChangeRevision `json:"revision"`
+	}{
+		ChangeRevision: rev,
+		CommentID:      commentID,
+		Revision:       rev,
+	})
 }

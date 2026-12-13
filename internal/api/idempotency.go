@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lska367/verset/internal/domain"
 )
 
 const (
@@ -29,19 +32,27 @@ type idempotencyEntry struct {
 }
 
 // IdempotencyStore provides bounded LRU + 24h TTL deduplication for POST requests
-// carrying an Idempotency-Key header.
+// carrying an Idempotency-Key header, optionally backed by durable SQLite storage
+// (domain.IdempotencyStore) so keys survive server restarts.
 type IdempotencyStore struct {
-	mu      sync.Mutex
-	maxKeys int
-	ttl     time.Duration
-	nowFn   func() time.Time
-	entries map[string]*idempotencyEntry
-	order   *list.List
+	mu       sync.Mutex
+	maxKeys  int
+	ttl      time.Duration
+	nowFn    func() time.Time
+	entries  map[string]*idempotencyEntry
+	order    *list.List
 	inflight map[string]struct{}
+	db       domain.IdempotencyStore
 }
 
-// NewIdempotencyStore builds a bounded 24-hour idempotency response cache.
+// NewIdempotencyStore builds a bounded 24-hour in-memory idempotency response cache.
 func NewIdempotencyStore(maxKeys int, ttl time.Duration, nowFn func() time.Time) *IdempotencyStore {
+	return NewPersistentIdempotencyStore(nil, maxKeys, ttl, nowFn)
+}
+
+// NewPersistentIdempotencyStore builds a bounded 24-hour idempotency cache with optional
+// durable persistence via domain.IdempotencyStore.
+func NewPersistentIdempotencyStore(db domain.IdempotencyStore, maxKeys int, ttl time.Duration, nowFn func() time.Time) *IdempotencyStore {
 	if maxKeys <= 0 {
 		maxKeys = defaultIdempotencyMaxKeys
 	}
@@ -58,23 +69,92 @@ func NewIdempotencyStore(maxKeys int, ttl time.Duration, nowFn func() time.Time)
 		entries:  make(map[string]*idempotencyEntry),
 		order:    list.New(),
 		inflight: make(map[string]struct{}),
+		db:       db,
 	}
 }
 
-func (s *IdempotencyStore) lookup(key string) (*idempotencyEntry, bool) {
+// SetPersistentStore attaches or replaces the backing durable IdempotencyStore.
+func (s *IdempotencyStore) SetPersistentStore(db domain.IdempotencyStore) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	ent, ok := s.entries[key]
-	if !ok {
-		return nil, false
-	}
-	if !s.nowFn().Before(ent.expiresAt) {
+	s.db = db
+	s.mu.Unlock()
+}
+
+func (s *IdempotencyStore) lookup(ctx context.Context, key string) (*idempotencyEntry, bool) {
+	s.mu.Lock()
+	if ent, ok := s.entries[key]; ok {
+		if s.nowFn().Before(ent.expiresAt) {
+			s.order.MoveToFront(ent.elem)
+			cp := *ent
+			cp.body = append([]byte(nil), ent.body...)
+			s.mu.Unlock()
+			return &cp, true
+		}
 		s.order.Remove(ent.elem)
 		delete(s.entries, key)
+	}
+	db := s.db
+	s.mu.Unlock()
+
+	if db == nil {
 		return nil, false
 	}
-	s.order.MoveToFront(ent.elem)
+
+	rec, err := db.GetIdempotencyRecord(ctx, key)
+	if err != nil || rec == nil {
+		return nil, false
+	}
+	expiresAt, parseErr := domain.ParseUTC(rec.ExpiresAt)
+	if parseErr != nil || !s.nowFn().Before(expiresAt) {
+		return nil, false
+	}
+
+	ent := &idempotencyEntry{
+		key:         rec.CacheKey,
+		bodyHash:    rec.RequestHash,
+		statusCode:  rec.StatusCode,
+		contentType: rec.ContentType,
+		body:        append([]byte(nil), rec.ResponseBody...),
+		expiresAt:   expiresAt,
+	}
+	s.putMemoryLockedEntry(ent)
 	return ent, true
+}
+
+func (s *IdempotencyStore) putMemoryLockedEntry(ent *idempotencyEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if existing, ok := s.entries[ent.key]; ok {
+		existing.bodyHash = ent.bodyHash
+		existing.statusCode = ent.statusCode
+		existing.contentType = ent.contentType
+		existing.body = append([]byte(nil), ent.body...)
+		existing.expiresAt = ent.expiresAt
+		s.order.MoveToFront(existing.elem)
+		return
+	}
+
+	for s.order.Len() >= s.maxKeys {
+		back := s.order.Back()
+		if back == nil {
+			break
+		}
+		evict := back.Value.(*idempotencyEntry)
+		s.order.Remove(back)
+		delete(s.entries, evict.key)
+	}
+
+	copyEnt := &idempotencyEntry{
+		key:         ent.key,
+		bodyHash:    ent.bodyHash,
+		statusCode:  ent.statusCode,
+		contentType: ent.contentType,
+		body:        append([]byte(nil), ent.body...),
+		expiresAt:   ent.expiresAt,
+	}
+	copyEnt.elem = s.order.PushFront(copyEnt)
+	s.entries[copyEnt.key] = copyEnt
 }
 
 func (s *IdempotencyStore) acquireInflight(key string) bool {
@@ -93,32 +173,12 @@ func (s *IdempotencyStore) releaseInflight(key string) {
 	s.mu.Unlock()
 }
 
-func (s *IdempotencyStore) put(key, bodyHash string, status int, contentType string, body []byte) {
+func (s *IdempotencyStore) put(ctx context.Context, key, method, path, bodyHash string, status int, contentType string, body []byte) {
 	if status >= 500 || status == http.StatusTooManyRequests || len(body) > maxCachedResponseBytes {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if existing, ok := s.entries[key]; ok {
-		existing.bodyHash = bodyHash
-		existing.statusCode = status
-		existing.contentType = contentType
-		existing.body = append([]byte(nil), body...)
-		existing.expiresAt = s.nowFn().Add(s.ttl)
-		s.order.MoveToFront(existing.elem)
-		return
-	}
-
-	for s.order.Len() >= s.maxKeys {
-		back := s.order.Back()
-		if back == nil {
-			break
-		}
-		evict := back.Value.(*idempotencyEntry)
-		s.order.Remove(back)
-		delete(s.entries, evict.key)
-	}
+	now := s.nowFn()
+	expiresAt := now.Add(s.ttl)
 
 	ent := &idempotencyEntry{
 		key:         key,
@@ -126,10 +186,27 @@ func (s *IdempotencyStore) put(key, bodyHash string, status int, contentType str
 		statusCode:  status,
 		contentType: contentType,
 		body:        append([]byte(nil), body...),
-		expiresAt:   s.nowFn().Add(s.ttl),
+		expiresAt:   expiresAt,
 	}
-	ent.elem = s.order.PushFront(ent)
-	s.entries[key] = ent
+	s.putMemoryLockedEntry(ent)
+
+	s.mu.Lock()
+	db := s.db
+	s.mu.Unlock()
+
+	if db != nil {
+		_ = db.UpsertIdempotencyRecord(ctx, &domain.IdempotencyRecord{
+			CacheKey:     key,
+			Method:       method,
+			Path:         path,
+			RequestHash:  bodyHash,
+			StatusCode:   status,
+			ContentType:  contentType,
+			ResponseBody: append([]byte(nil), body...),
+			ExpiresAt:    domain.FormatUTC(expiresAt),
+			CreatedAt:    domain.FormatUTC(now),
+		})
+	}
 }
 
 type bufferedResponseWriter struct {
@@ -212,7 +289,7 @@ func (s *Router) idempotencyMiddleware(next http.Handler) http.Handler {
 		}
 		compositeKey := actorPart + "|" + r.Method + "|" + r.URL.Path + "|" + idemKey
 
-		if ent, ok := s.idempotency.lookup(compositeKey); ok {
+		if ent, ok := s.idempotency.lookup(r.Context(), compositeKey); ok {
 			if ent.bodyHash != bodyHash {
 				writeProblem(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency-Key already used with a different request payload")
 				return
@@ -233,6 +310,22 @@ func (s *Router) idempotencyMiddleware(next http.Handler) http.Handler {
 		}
 		defer s.idempotency.releaseInflight(compositeKey)
 
+		// Re-check persistent/memory cache after acquiring in-flight guard.
+		if ent, ok := s.idempotency.lookup(r.Context(), compositeKey); ok {
+			if ent.bodyHash != bodyHash {
+				writeProblem(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency-Key already used with a different request payload")
+				return
+			}
+			if ent.contentType != "" {
+				w.Header().Set("Content-Type", ent.contentType)
+			}
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Idempotency-Replayed", "true")
+			w.WriteHeader(ent.statusCode)
+			_, _ = w.Write(ent.body)
+			return
+		}
+
 		rec := newBufferedResponseWriter()
 		next.ServeHTTP(rec, r)
 
@@ -243,7 +336,7 @@ func (s *Router) idempotencyMiddleware(next http.Handler) http.Handler {
 		}
 		w.WriteHeader(rec.statusCode)
 		if !rec.exceeded {
-			s.idempotency.put(compositeKey, bodyHash, rec.statusCode, rec.header.Get("Content-Type"), rec.buf.Bytes())
+			s.idempotency.put(r.Context(), compositeKey, r.Method, r.URL.Path, bodyHash, rec.statusCode, rec.header.Get("Content-Type"), rec.buf.Bytes())
 		}
 		_, _ = w.Write(rec.buf.Bytes())
 	})

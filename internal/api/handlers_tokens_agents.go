@@ -246,7 +246,7 @@ func (s *Router) handleListTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	act, _ := actorFromContext(ctx)
-	if act.User != nil && act.User.Role != domain.UserRoleAdmin && repo.OwnerID != act.User.ID {
+	if act.User != nil && !s.canAdministerRepo(ctx, act, repo) {
 		filtered := make([]domain.CapabilityToken, 0, len(tokens))
 		for _, tok := range tokens {
 			if tok.OperatorID == act.User.ID {

@@ -764,6 +764,14 @@ func TestStackDiffAgentTraceReviewsCommentsAndMerge(t *testing.T) {
 	})
 	seedLocalRepoTrunk(t, h, repo, "README.md", "# Stack Repo\n")
 
+	// Grant reviewer Bob explicit write collaborator access on Alice's private repository (G1 RBAC).
+	stCollab, _, rawCollab := h.doJSON(http.MethodPut, "/api/v1/repositories/alice/stack-repo/collaborators/"+h.reviewerUser.ID, h.ownerPAT, nil, map[string]any{
+		"permission": "write",
+	})
+	if stCollab != http.StatusOK {
+		t.Fatalf("grant collaborator to reviewer failed (%d): %s", stCollab, string(rawCollab))
+	}
+
 	_, vscTok := h.mintRepoAgentToken(repo.ID, nil, []domain.Scope{
 		domain.ScopeReadRepo, domain.ScopeWriteChanges, domain.ScopeWriteTelemetry, domain.ScopeWriteReviewFeedback,
 	}, []string{"**"})

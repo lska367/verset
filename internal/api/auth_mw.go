@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net"
 	"net/http"
@@ -25,12 +26,13 @@ const (
 	ctxKeyRepo  ctxKey = "api_repo"
 )
 
-// Actor holds the verified caller identity on an authenticated API request.
+// Actor holds the verified caller identity on an authenticated (or public-read anonymous) API request.
 type Actor struct {
 	User       *domain.User
 	Claims     *domain.TokenClaims
+	Session    *domain.UserSession
 	IsAgent    bool
-	AuthSource string // "pat" | "capability_token" | "session"
+	AuthSource string // "pat" | "capability_token" | "session" | "anonymous"
 }
 
 // UserID returns the human operator or user UUIDv7 associated with the actor.
@@ -42,6 +44,17 @@ func (a Actor) UserID() string {
 		return a.Claims.OperatorID
 	}
 	return ""
+}
+
+// Principal converts the Actor into an auth.Principal for repository RBAC checks.
+func (a Actor) Principal() *auth.Principal {
+	if a.IsAgent {
+		return auth.PrincipalFromAgent(a.Claims)
+	}
+	if a.User != nil || a.Claims != nil {
+		return auth.PrincipalFromHuman(a.User, a.Claims)
+	}
+	return nil
 }
 
 func actorFromContext(ctx context.Context) (Actor, bool) {
@@ -84,8 +97,19 @@ func (s *Router) resolveRepoIfParam(r *http.Request) (*domain.Repository, error)
 	return s.store.GetRepositoryBySlug(r.Context(), owner, repoName)
 }
 
+func hasAuthCredentials(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return true
+	}
+	if c, err := r.Cookie(auth.SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		return true
+	}
+	return false
+}
+
 // resolveRepoAndAuth resolves {owner}/{repo} without revealing repository existence to
-// unauthenticated or cross-repo agent callers.
+// unauthenticated or cross-repo agent callers, then enforces airtight repository RBAC
+// via auth.AuthorizeRepoAccess across VisibilityPrivate, VisibilityInternal, and VisibilityPublic.
 func (s *Router) resolveRepoAndAuth(humanOnly bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,18 +127,44 @@ func (s *Router) resolveRepoAndAuth(humanOnly bool) func(http.Handler) http.Hand
 				expectedRepoID = repo.ID
 			}
 
-			act, status, code, detail, err := s.authenticateRequest(r, expectedRepoID, repo == nil && repoErr != nil, humanOnly)
-			if err != nil {
-				writeProblem(w, r, status, code, detail)
-				return
+			var act Actor
+			if repoErr == nil && repo != nil &&
+				repo.Visibility == domain.VisibilityPublic &&
+				!humanOnly &&
+				isSafeReadMethod(r.Method) &&
+				!hasAuthCredentials(r) {
+				act = Actor{AuthSource: "anonymous"}
+			} else {
+				var status int
+				var code, detail string
+				var err error
+				act, status, code, detail, err = s.authenticateRequest(r, expectedRepoID, repo == nil && repoErr != nil, humanOnly)
+				if err != nil {
+					writeProblem(w, r, status, code, detail)
+					return
+				}
 			}
 
 			if repoErr != nil {
 				mapAndWriteError(w, r, repoErr)
 				return
 			}
-			if !act.IsAgent && act.User != nil && act.User.Role == domain.UserRoleViewer && !isSafeReadMethod(r.Method) {
-				writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "viewer role is read-only")
+
+			requiredPerm := domain.RepoPermissionRead
+			if !isSafeReadMethod(r.Method) {
+				requiredPerm = domain.RepoPermissionWrite
+			}
+			if err := auth.AuthorizeRepoAccess(r.Context(), s.repoAccess, act.Principal(), repo, requiredPerm); err != nil {
+				s.recordRepoAccessDenied(r.Context(), repo.ID, act, requiredPerm, r, err)
+				if errors.Is(err, domain.ErrForbidden) {
+					if act.IsAgent && strings.Contains(strings.ToLower(err.Error()), "bound to repo") {
+						writeProblem(w, r, http.StatusForbidden, "FORBIDDEN_CROSS_REPO", err.Error())
+						return
+					}
+					writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
+					return
+				}
+				mapAndWriteError(w, r, err)
 				return
 			}
 
@@ -125,10 +175,40 @@ func (s *Router) resolveRepoAndAuth(humanOnly bool) func(http.Handler) http.Hand
 	}
 }
 
+// requireRepoPermission enforces an elevated repository permission (e.g. Maintain or Admin)
+// on top of resolveRepoAndAuth.
+func (s *Router) requireRepoPermission(required domain.RepoPermission) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			repo, ok := repoFromContext(ctx)
+			if !ok {
+				writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+				return
+			}
+			act, _ := actorFromContext(ctx)
+			if err := auth.AuthorizeRepoAccess(ctx, s.repoAccess, act.Principal(), repo, required); err != nil {
+				s.recordRepoAccessDenied(ctx, repo.ID, act, required, r, err)
+				if errors.Is(err, domain.ErrForbidden) {
+					writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
+					return
+				}
+				mapAndWriteError(w, r, err)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func (s *Router) requireAuth(humanOnly bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if existing, ok := actorFromContext(r.Context()); ok {
+				if existing.AuthSource == "anonymous" {
+					writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+					return
+				}
 				if humanOnly && existing.IsAgent {
 					var repoID string
 					if repo, hasRepo := repoFromContext(r.Context()); hasRepo {
@@ -173,6 +253,21 @@ func (s *Router) requireAuth(humanOnly bool) func(http.Handler) http.Handler {
 	}
 }
 
+func (s *Router) requireGlobalAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		act, ok := actorFromContext(r.Context())
+		if !ok || act.IsAgent || act.User == nil {
+			writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human administrator authentication required")
+			return
+		}
+		if act.User.Role != domain.UserRoleAdmin {
+			writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "global administrator privileges required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func attachActorContext(ctx context.Context, act Actor) context.Context {
 	ctx = context.WithValue(ctx, ctxKeyActor, act)
 	if act.Claims != nil {
@@ -180,6 +275,9 @@ func attachActorContext(ctx context.Context, act Actor) context.Context {
 	}
 	if act.User != nil {
 		ctx = auth.ContextWithHumanUser(ctx, act.User)
+	}
+	if act.Session != nil {
+		ctx = auth.ContextWithSession(ctx, act.Session)
 	}
 	return ctx
 }
@@ -267,19 +365,21 @@ func (s *Router) authenticateRequest(r *http.Request, expectedRepoID string, rep
 		return Actor{}, http.StatusUnauthorized, "UNAUTHORIZED", "unsupported token prefix", domain.ErrTokenInvalid
 	}
 
+	// Cookie-based human web sessions: support both *auth.SessionService and custom HumanSessionAuthenticator.
 	if s.sessions != nil {
-		user, err := s.sessions.AuthenticateSession(r)
-		if err != nil {
-			return Actor{}, http.StatusUnauthorized, "UNAUTHORIZED", err.Error(), err
+		if ss, ok := s.sessions.(*auth.SessionService); ok {
+			return s.authenticateWithSessionService(ctx, ss, r)
 		}
-		if user != nil {
+		user, err := s.sessions.AuthenticateSession(r)
+		if err == nil && user != nil {
 			if !user.IsActive {
 				return Actor{}, http.StatusForbidden, "FORBIDDEN", "user account is inactive", domain.ErrForbidden
 			}
 			if !isSafeReadMethod(r.Method) {
-				if csrfCookie, cErr := r.Cookie("verset_csrf"); cErr == nil && csrfCookie.Value != "" {
-					if strings.TrimSpace(r.Header.Get("X-CSRF-Token")) != csrfCookie.Value {
-						return Actor{}, http.StatusForbidden, "CSRF_TOKEN_INVALID", "invalid or missing X-CSRF-Token", domain.ErrForbidden
+				if csrfCookie, cErr := r.Cookie(auth.CSRFCookieName); cErr == nil && csrfCookie.Value != "" {
+					provided := strings.TrimSpace(r.Header.Get(auth.CSRFHeaderName))
+					if subtle.ConstantTimeCompare([]byte(provided), []byte(csrfCookie.Value)) != 1 {
+						return Actor{}, http.StatusForbidden, "CSRF_TOKEN_INVALID", "invalid or missing X-CSRF-Token", auth.ErrCSRFInvalid
 					}
 				}
 			}
@@ -289,9 +389,90 @@ func (s *Router) authenticateRequest(r *http.Request, expectedRepoID string, rep
 				AuthSource: "session",
 			}, 0, "", "", nil
 		}
+		if err != nil {
+			// If a custom HumanSessionAuthenticator did not recognize the cookie, allow
+			// fallback to the SQLite-backed SessionService when configured.
+			if s.sessionSvc != nil && errors.Is(err, domain.ErrTokenInvalid) {
+				if act, st, code, det, sErr := s.authenticateWithSessionService(ctx, s.sessionSvc, r); sErr == nil || !errors.Is(sErr, domain.ErrTokenInvalid) {
+					return act, st, code, det, sErr
+				}
+			}
+			return mapSessionAuthError(err)
+		}
+	}
+
+	if s.sessionSvc != nil {
+		act, st, code, det, err := s.authenticateWithSessionService(ctx, s.sessionSvc, r)
+		if err != nil {
+			return act, st, code, det, err
+		}
+		if act.User != nil {
+			return act, 0, "", "", nil
+		}
 	}
 
 	return Actor{}, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", domain.ErrTokenInvalid
+}
+
+func (s *Router) authenticateWithSessionService(ctx context.Context, ss *auth.SessionService, r *http.Request) (Actor, int, string, string, error) {
+	user, sess, err := ss.AuthenticateHumanSession(ctx, r)
+	if err != nil {
+		return mapSessionAuthError(err)
+	}
+	if user == nil {
+		return Actor{}, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", domain.ErrTokenInvalid
+	}
+	return Actor{
+		User:       user,
+		Session:    sess,
+		IsAgent:    false,
+		AuthSource: "session",
+	}, 0, "", "", nil
+}
+
+func mapSessionAuthError(err error) (Actor, int, string, string, error) {
+	switch {
+	case errors.Is(err, auth.ErrCSRFInvalid):
+		return Actor{}, http.StatusForbidden, "CSRF_TOKEN_INVALID", "invalid or missing X-CSRF-Token", err
+	case errors.Is(err, domain.ErrForbidden):
+		return Actor{}, http.StatusForbidden, "FORBIDDEN", err.Error(), err
+	default:
+		return Actor{}, http.StatusUnauthorized, "UNAUTHORIZED", err.Error(), err
+	}
+}
+
+func (s *Router) canAdministerRepo(ctx context.Context, act Actor, repo *domain.Repository) bool {
+	if repo == nil || act.IsAgent || act.User == nil {
+		return false
+	}
+	return auth.CanAdministerRepo(ctx, s.repoAccess, act.Principal(), repo)
+}
+
+func (s *Router) recordRepoAccessDenied(
+	ctx context.Context,
+	repoID string,
+	act Actor,
+	required domain.RepoPermission,
+	r *http.Request,
+	err error,
+) {
+	var userID, agentID, tokenID *string
+	if act.User != nil {
+		userID = strPtrIfNonEmpty(act.User.ID)
+	} else if act.Claims != nil {
+		userID = strPtrIfNonEmpty(act.Claims.OperatorID)
+	}
+	if act.Claims != nil {
+		agentID = strPtrIfNonEmpty(act.Claims.AgentIdentityID)
+		tokenID = strPtrIfNonEmpty(act.Claims.TokenID)
+	}
+	s.recordSecurityAudit(ctx, repoID, userID, agentID, tokenID,
+		"api.repo_access_denied", r.URL.Path, r, map[string]any{
+			"method":              r.Method,
+			"path":                r.URL.Path,
+			"required_permission": string(required),
+			"reason":              err.Error(),
+		})
 }
 
 func (s *Router) recordSecurityAudit(
@@ -365,4 +546,14 @@ func clientIP(r *http.Request) string {
 		return host
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func isSecureRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 }

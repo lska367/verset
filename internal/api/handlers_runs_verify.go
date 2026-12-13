@@ -170,6 +170,7 @@ func (s *Router) handleCreateAgentRun(w http.ResponseWriter, r *http.Request) {
 			TargetIntentID:   targetIntent,
 			InputTokenDelta:  inTok,
 			OutputTokenDelta: outTok,
+			CostUSDDelta:     costUSD,
 			ClientIP:         clientIP(r),
 			RequestID:        auth.RequestIDFromContext(ctx),
 		}); err != nil {
@@ -421,6 +422,7 @@ func (s *Router) handleOTLPTraces(w http.ResponseWriter, r *http.Request) {
 						TargetIntentID:   targetIntent,
 						InputTokenDelta:  inTok,
 						OutputTokenDelta: outTok,
+						CostUSDDelta:     costUSD,
 						ClientIP:         clientIP(r),
 						RequestID:        auth.RequestIDFromContext(ctx),
 					}); authErr != nil {
@@ -532,36 +534,64 @@ func (s *Router) handleOTLPTraces(w http.ResponseWriter, r *http.Request) {
 
 func (s *Router) resolveOTLPRepoID(ctx context.Context, act Actor, attrs map[string]any) (string, error) {
 	attrRepoID := attrString(attrs, "verset.repo_id")
-	attrRepoSlug := attrString(attrs, "verset.repo_slug")
+	attrRepoSlug := strings.TrimSuffix(attrString(attrs, "verset.repo_slug"), ".git")
 
-	var targetRepoID string
-	if attrRepoID != "" {
-		targetRepoID = attrRepoID
-	} else if attrRepoSlug != "" {
-		parts := strings.Split(strings.TrimSuffix(attrRepoSlug, ".git"), "/")
-		if len(parts) == 2 {
-			rp, err := s.store.GetRepositoryBySlug(ctx, parts[0], parts[1])
-			if err != nil {
-				return "", err
-			}
-			targetRepoID = rp.ID
-		}
-	}
-
+	// Agent capability tokens (vsc_) are strictly bound to a single repo.
+	// Never resolve arbitrary foreign/unknown slugs before enforcing the binding so
+	// agents cannot probe private repository existence (always 403 FORBIDDEN_CROSS_REPO).
 	if act.IsAgent && act.Claims != nil {
-		if targetRepoID != "" && targetRepoID != act.Claims.RepoID {
+		if attrRepoID != "" && attrRepoID != act.Claims.RepoID {
 			return "", fmt.Errorf("%w: token bound to repo %s cannot ingest OTLP spans for repo %s",
-				domain.ErrForbidden, act.Claims.RepoID, targetRepoID)
+				domain.ErrForbidden, act.Claims.RepoID, attrRepoID)
+		}
+		if attrRepoSlug != "" {
+			boundSlug := strings.TrimSuffix(strings.TrimSpace(act.Claims.RepoSlug), ".git")
+			if boundSlug == "" {
+				boundRepo, err := s.store.GetRepositoryByID(ctx, act.Claims.RepoID)
+				if err != nil {
+					return "", fmt.Errorf("%w: token bound to repo %s cannot access %s",
+						domain.ErrForbidden, act.Claims.RepoID, attrRepoSlug)
+				}
+				boundSlug = boundRepo.Slug()
+			}
+			if !strings.EqualFold(attrRepoSlug, boundSlug) {
+				return "", fmt.Errorf("%w: token bound to repo %s cannot ingest OTLP spans for repo %s",
+					domain.ErrForbidden, act.Claims.RepoID, attrRepoSlug)
+			}
 		}
 		return act.Claims.RepoID, nil
 	}
-	if targetRepoID == "" {
+
+	// Human callers must identify a repository and hold Write permission on it.
+	// Return uniform ErrForbidden for non-admins when the slug/ID does not exist or is
+	// unauthorized so private repository slugs cannot be probed via OTLP.
+	isAdmin := act.User != nil && act.User.Role == domain.UserRoleAdmin
+	var (
+		repo *domain.Repository
+		err  error
+	)
+	if attrRepoID != "" {
+		repo, err = s.store.GetRepositoryByID(ctx, attrRepoID)
+	} else if attrRepoSlug != "" {
+		parts := strings.Split(attrRepoSlug, "/")
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			return "", fmt.Errorf("%w: invalid verset.repo_slug attribute", domain.ErrInvalidInput)
+		}
+		repo, err = s.store.GetRepositoryBySlug(ctx, parts[0], parts[1])
+	} else {
 		return "", fmt.Errorf("%w: verset.repo_id or verset.repo_slug attribute is required", domain.ErrInvalidInput)
 	}
-	if _, err := s.store.GetRepositoryByID(ctx, targetRepoID); err != nil {
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) && !isAdmin {
+			return "", fmt.Errorf("%w: repository is not accessible for OTLP telemetry ingestion", domain.ErrForbidden)
+		}
 		return "", err
 	}
-	return targetRepoID, nil
+
+	if err := auth.AuthorizeRepoAccess(ctx, s.repoAccess, act.Principal(), repo, domain.RepoPermissionWrite); err != nil {
+		return "", err
+	}
+	return repo.ID, nil
 }
 
 func (s *Router) handleListChangeAgentRuns(w http.ResponseWriter, r *http.Request) {
@@ -662,10 +692,14 @@ func (s *Router) handleTriggerVerification(w http.ResponseWriter, r *http.Reques
 	}
 	if act.IsAgent && act.Claims != nil {
 		trigReq.Claims = act.Claims
+		trigReq.TriggeredByTokenID = act.Claims.TokenID
 		trigReq.TriggeredByAgentID = strPtrIfNonEmpty(act.Claims.AgentIdentityID)
 		trigReq.TriggeredByUserID = strPtrIfNonEmpty(act.Claims.OperatorID)
 	} else if act.User != nil {
 		trigReq.TriggeredByUserID = &act.User.ID
+		if act.Claims != nil {
+			trigReq.TriggeredByTokenID = act.Claims.TokenID
+		}
 	}
 
 	res, err := s.verify.Trigger(ctx, trigReq)
@@ -720,10 +754,14 @@ type ingestBundleHTTPRequest struct {
 	StdoutBase64      string                    `json:"stdout_base64"`
 	StderrText        string                    `json:"stderr_text"`
 	StderrBase64      string                    `json:"stderr_base64"`
-	Artifacts         []ingestArtifactHTTP      `json:"artifacts"`
-	ExternalRunURL    *string                   `json:"external_run_url"`
-	StartedAt         *string                   `json:"started_at"`
-	FinishedAt        *string                   `json:"finished_at"`
+	Artifacts         []ingestArtifactHTTP          `json:"artifacts"`
+	SARIFJSON         json.RawMessage               `json:"sarif_json"`
+	CoberturaXML      string                        `json:"cobertura_xml"`
+	Diagnostics       []domain.DiagnosticAnnotation `json:"diagnostics"`
+	CoverageReport    *domain.CoverageReport        `json:"coverage_report"`
+	ExternalRunURL    *string                       `json:"external_run_url"`
+	StartedAt         *string                       `json:"started_at"`
+	FinishedAt        *string                       `json:"finished_at"`
 }
 
 func (s *Router) handleIngestVerificationBundleByID(w http.ResponseWriter, r *http.Request) {
@@ -802,9 +840,11 @@ func (s *Router) ingestVerificationBundleForRepo(w http.ResponseWriter, r *http.
 				mapAndWriteError(w, r, aErr)
 				return
 			}
-		} else if act.User != nil && act.User.Role == domain.UserRoleViewer {
-			writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "viewer role is read-only")
-			return
+		} else if act.User != nil {
+			if rbacErr := auth.AuthorizeRepoAccess(ctx, s.repoAccess, act.Principal(), repo, domain.RepoPermissionWrite); rbacErr != nil {
+				writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", rbacErr.Error())
+				return
+			}
 		}
 		bearerAuthed = true
 	}
@@ -878,7 +918,7 @@ func (s *Router) ingestVerificationBundleForRepo(w http.ResponseWriter, r *http.
 		flakyNames = req.Flaky.FlakyTestNames
 	}
 
-	updated, err := s.verify.IngestBundle(ctx, verify.IngestRequest{
+	updated, err := s.verify.IngestResult(ctx, verify.IngestRequest{
 		BundleID:          req.BundleID,
 		CallbackToken:     callbackToken,
 		Status:            req.Status,
@@ -896,6 +936,10 @@ func (s *Router) ingestVerificationBundleForRepo(w http.ResponseWriter, r *http.
 		Stdout:            stdoutBytes,
 		Stderr:            stderrBytes,
 		Artifacts:         artifacts,
+		SARIFJSON:         req.SARIFJSON,
+		CoberturaXML:      req.CoberturaXML,
+		Diagnostics:       req.Diagnostics,
+		CoverageReport:    req.CoverageReport,
 		ExternalRunURL:    strPtrOpt(req.ExternalRunURL),
 		StartedAt:         strPtrOpt(req.StartedAt),
 		FinishedAt:        strPtrOpt(req.FinishedAt),
@@ -997,6 +1041,154 @@ func (s *Router) handleGetVerificationBundle(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, buildVerificationBundleResponse(ctx, s.store, bundle))
 }
 
+func (s *Router) handleGetVerificationAttestation(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	if s.blobs == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "blob store is not configured")
+		return
+	}
+	bundleID := strings.TrimSpace(chi.URLParam(r, "bundle_id"))
+	bundle, err := s.store.GetVerificationBundleByID(ctx, bundleID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	if bundle.RepoID != repo.ID {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "verification bundle not found in repository")
+		return
+	}
+	if bundle.AttestationBlobSHA256 == nil || strings.TrimSpace(*bundle.AttestationBlobSHA256) == "" {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "verification bundle does not have a cryptographic attestation")
+		return
+	}
+
+	rc, _, err := s.blobs.OpenBlob(ctx, *bundle.AttestationBlobSHA256)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	defer rc.Close()
+
+	rawEnv, err := io.ReadAll(io.LimitReader(rc, maxTelemetryBodyBytes))
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+
+	var env verify.DSSEEnvelope
+	if err := json.Unmarshal(rawEnv, &env); err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "stored attestation envelope is malformed")
+		return
+	}
+	var stmt *verify.InTotoStatement
+	if payloadBytes, decErr := base64.StdEncoding.DecodeString(env.Payload); decErr == nil {
+		var parsed verify.InTotoStatement
+		if uErr := json.Unmarshal(payloadBytes, &parsed); uErr == nil {
+			stmt = &parsed
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bundle_id":               bundle.ID,
+		"attestation_format":      bundle.AttestationFormat,
+		"attestation_blob_sha256": *bundle.AttestationBlobSHA256,
+		"envelope":                env,
+		"statement":               stmt,
+	})
+}
+
+type verifyAttestationRequest struct {
+	Envelope json.RawMessage `json:"envelope"`
+}
+
+func (s *Router) handleVerifyVerificationAttestation(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	signer := s.getAttestationSigner()
+	if signer == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "attestation signer is not configured")
+		return
+	}
+	bundleID := strings.TrimSpace(chi.URLParam(r, "bundle_id"))
+	bundle, err := s.store.GetVerificationBundleByID(ctx, bundleID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	if bundle.RepoID != repo.ID {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "verification bundle not found in repository")
+		return
+	}
+
+	var req verifyAttestationRequest
+	if err := decodeOptionalJSON(w, r, &req, maxTelemetryBodyBytes); err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+
+	var rawEnv []byte
+	if len(strings.TrimSpace(string(req.Envelope))) > 0 {
+		rawEnv = req.Envelope
+	} else {
+		if s.blobs == nil {
+			writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "blob store is not configured")
+			return
+		}
+		if bundle.AttestationBlobSHA256 == nil || strings.TrimSpace(*bundle.AttestationBlobSHA256) == "" {
+			writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "verification bundle does not have a cryptographic attestation")
+			return
+		}
+		rc, _, oErr := s.blobs.OpenBlob(ctx, *bundle.AttestationBlobSHA256)
+		if oErr != nil {
+			mapAndWriteError(w, r, oErr)
+			return
+		}
+		defer rc.Close()
+		rawEnv, err = io.ReadAll(io.LimitReader(rc, maxTelemetryBodyBytes))
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+	}
+
+	stmt, vErr := signer.VerifyDSSE(rawEnv)
+	if vErr != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"valid":      false,
+			"bundle_id":  bundle.ID,
+			"key_id":     signer.KeyID(),
+			"type":       "https://verset.dev/problems/attestation-invalid",
+			"title":      http.StatusText(http.StatusUnprocessableEntity),
+			"status":     http.StatusUnprocessableEntity,
+			"code":       "ATTESTATION_INVALID",
+			"detail":     vErr.Error(),
+			"request_id": auth.RequestIDFromContext(ctx),
+			"timestamp":  domain.FormatUTC(s.nowFn()),
+		})
+		return
+	}
+
+	pubPEM, _ := signer.PublicKeyPEM()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"valid":                   true,
+		"bundle_id":               bundle.ID,
+		"attestation_format":      bundle.AttestationFormat,
+		"attestation_blob_sha256": bundle.AttestationBlobSHA256,
+		"key_id":                  signer.KeyID(),
+		"public_key_pem":          string(pubPEM),
+		"statement":               stmt,
+	})
+}
+
 func (s *Router) handleGetBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	repo, ok := repoFromContext(ctx)
@@ -1086,6 +1278,32 @@ func (s *Router) repoOwnsBlob(ctx context.Context, repo *domain.Repository, sha2
 		if snap, err := s.store.GetLatestContextSnapshot(ctx, repo.ID, repo.DefaultBranch, kind); err == nil &&
 			snap != nil && snap.SnapshotBlobSHA256 != nil && *snap.SnapshotBlobSHA256 == sha256Hex {
 			return true, nil
+		}
+	}
+
+	if s.releaseStore != nil {
+		relCursor := ""
+		for {
+			rels, nextRel, rErr := s.releaseStore.ListReleasesByRepo(ctx, repo.ID, relCursor, maxPageLimit)
+			if rErr != nil {
+				break
+			}
+			for _, rel := range rels {
+				if rel.AttestationBlobSHA256 == sha256Hex {
+					return true, nil
+				}
+				if assets, aErr := s.releaseStore.ListReleaseAssets(ctx, rel.ReleaseID); aErr == nil {
+					for _, a := range assets {
+						if a.BlobSHA256 == sha256Hex {
+							return true, nil
+						}
+					}
+				}
+			}
+			if nextRel == "" {
+				break
+			}
+			relCursor = nextRel
 		}
 	}
 
@@ -1275,6 +1493,8 @@ func buildVerificationBundleResponse(ctx context.Context, store domain.Store, b 
 			StaticChecks:        meta.StaticChecks,
 			Flaky:               flaky,
 			Artifacts:           artifacts,
+			Diagnostics:         b.Diagnostics,
+			CoverageReport:      b.CoverageReport,
 			AttestationFormat:   b.AttestationFormat,
 			AttestationBlobSHA:  b.AttestationBlobSHA256,
 		},
