@@ -8,6 +8,7 @@
     | 'git-merge'
     | 'git-commit'
     | 'git-branch'
+    | 'git-compare'
     | 'checklist'
     | 'shield-check'
     | 'shield-alert'
@@ -31,7 +32,30 @@
     | 'sliders'
     | 'history'
     | 'book'
-    | 'x';
+    | 'x'
+    | 'bell'
+    | 'code'
+    | 'folder'
+    | 'file'
+    | 'tag'
+    | 'package'
+    | 'users'
+    | 'building'
+    | 'webhook'
+    | 'trash'
+    | 'archive'
+    | 'download'
+    | 'upload'
+    | 'log-out'
+    | 'log-in'
+    | 'split'
+    | 'brain'
+    | 'award'
+    | 'reply'
+    | 'check'
+    | 'edit'
+    | 'eye'
+    | 'external-link';
 
   interface Props {
     name: IconName;
@@ -97,6 +121,13 @@
     <circle cx="11.5" cy="5.5" r="1.75" />
     <path d="M4.5 5.25v5.5" />
     <path d="M11.5 7.25c0 2.2-1.8 3.5-7 3.5" />
+  {:else if name === 'git-compare'}
+    <circle cx="4" cy="4" r="1.6" />
+    <circle cx="12" cy="12" r="1.6" />
+    <path d="M4 5.75v4.5A1.75 1.75 0 0 0 5.75 12H8" />
+    <path d="M6.75 10.5L8.25 12l-1.5 1.5" />
+    <path d="M12 10.25v-4.5A1.75 1.75 0 0 0 10.25 4H8" />
+    <path d="M9.25 2.5L7.75 4l1.5 1.5" />
   {:else if name === 'checklist'}
     <path d="M2.5 4.25L4 5.75L6.5 3.25" />
     <path d="M8.5 4.5h5" />
@@ -180,5 +211,84 @@
     <path d="M13.75 3.25a1.5 1.5 0 0 0-1.5-1.5h-3.5A1.75 1.75 0 0 0 7 3.5v10.25A1.25 1.25 0 0 1 8.25 12.5h4a1.5 1.5 0 0 0 1.5-1.5V3.25Z" />
   {:else if name === 'x'}
     <path d="M4 4l8 8M12 4l-8 8" />
+  {:else if name === 'bell'}
+    <path d="M8 2a3.75 3.75 0 0 0-3.75 3.75v2.4L3 10.5h10l-1.25-2.35v-2.4A3.75 3.75 0 0 0 8 2Z" />
+    <path d="M6.5 12.5a1.5 1.5 0 0 0 3 0" />
+  {:else if name === 'code'}
+    <path d="M5.25 4.25L1.75 8l3.5 3.75" />
+    <path d="M10.75 4.25L14.25 8l-3.5 3.75" />
+    <path d="M9.25 2.75l-2.5 10.5" />
+  {:else if name === 'folder'}
+    <path d="M2 4a1.25 1.25 0 0 1 1.25-1.25h3l1.5 1.5h5A1.25 1.25 0 0 1 14 5.5v6.75a1.25 1.25 0 0 1-1.25 1.25h-9.5A1.25 1.25 0 0 1 2 12.25V4Z" />
+  {:else if name === 'file'}
+    <path d="M4 1.75h5.25L13 5.5v8.25a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1Z" />
+    <path d="M9 1.75V5.5h4" />
+  {:else if name === 'tag'}
+    <path d="M2.25 2.75h4.75l6.5 6.5a1.25 1.25 0 0 1 0 1.75l-2.5 2.5a1.25 1.25 0 0 1-1.75 0l-6.5-6.5V2.75Z" />
+    <circle cx="5.25" cy="5.75" r="0.85" fill="currentColor" />
+  {:else if name === 'package'}
+    <path d="M8 1.75L13.5 4.75v6.5L8 14.25 2.5 11.25v-6.5L8 1.75Z" />
+    <path d="M2.5 4.75L8 7.75l5.5-3" />
+    <path d="M8 7.75v6.5" />
+  {:else if name === 'users'}
+    <circle cx="6" cy="5.5" r="2.25" />
+    <path d="M2 13c0-2.2 1.8-3.5 4-3.5s4 1.3 4 3.5" />
+    <circle cx="11.25" cy="6.25" r="1.65" />
+    <path d="M11.5 9.75c1.5 0 2.75 1 2.75 2.75" />
+  {:else if name === 'building'}
+    <rect x="2.75" y="2" width="10.5" height="12" rx="1" />
+    <path d="M5.5 5h1M9.5 5h1M5.5 8h1M9.5 8h1M6.75 14v-3h2.5v3" />
+  {:else if name === 'webhook'}
+    <circle cx="8" cy="3.5" r="1.75" />
+    <circle cx="4" cy="11.5" r="1.75" />
+    <circle cx="12" cy="11.5" r="1.75" />
+    <path d="M7.2 5.1L4.8 9.9M8.8 5.1l2.4 4.8M5.75 11.5h4.5" />
+  {:else if name === 'trash'}
+    <path d="M2.75 4.5h10.5" />
+    <path d="M5.75 4.5V3a1 1 0 0 1 1-1h2.5a1 1 0 0 1 1 1v1.5" />
+    <path d="M4.25 4.5l.75 9a1 1 0 0 0 1 .9h4a1 1 0 0 0 1-.9l.75-9" />
+  {:else if name === 'archive'}
+    <rect x="2" y="2.5" width="12" height="3" rx="0.75" />
+    <path d="M3.25 5.5v7.25a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V5.5" />
+    <path d="M6.25 8.5h3.5" />
+  {:else if name === 'download'}
+    <path d="M8 2.25v7.5" />
+    <path d="M5 7l3 3 3-3" />
+    <path d="M2.75 12.25v1a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-1" />
+  {:else if name === 'upload'}
+    <path d="M8 10.25v-7.5" />
+    <path d="M5 5.5l3-3 3 3" />
+    <path d="M2.75 12.25v1a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-1" />
+  {:else if name === 'log-out'}
+    <path d="M6.25 2.5h-2.5a1.25 1.25 0 0 0-1.25 1.25v8.5a1.25 1.25 0 0 0 1.25 1.25h2.5" />
+    <path d="M10.5 5.25L13.5 8l-3 2.75" />
+    <path d="M13.5 8H6.25" />
+  {:else if name === 'log-in'}
+    <path d="M9.75 2.5h2.5a1.25 1.25 0 0 1 1.25 1.25v8.5a1.25 1.25 0 0 1-1.25 1.25h-2.5" />
+    <path d="M7.5 5.25L10.5 8l-3 2.75" />
+    <path d="M10.5 8H2.5" />
+  {:else if name === 'split'}
+    <rect x="2" y="2.5" width="12" height="11" rx="1.25" />
+    <path d="M8 2.5v11" />
+  {:else if name === 'brain'}
+    <path d="M6 2.5a2.25 2.25 0 0 0-2.25 2.25c0 .3.06.58.17.84A2.25 2.25 0 0 0 3 9.25a2.25 2.25 0 0 0 1.5 2.12V12a1.75 1.75 0 0 0 3.5 0V2.5H6Z" />
+    <path d="M10 2.5a2.25 2.25 0 0 1 2.25 2.25c0 .3-.06.58-.17.84A2.25 2.25 0 0 1 13 9.25a2.25 2.25 0 0 1-1.5 2.12V12a1.75 1.75 0 0 1-3.5 0V2.5h2Z" />
+  {:else if name === 'award'}
+    <circle cx="8" cy="6" r="3.75" />
+    <path d="M6 9.5l-1 4.75L8 12.75l3 1.5-1-4.75" />
+  {:else if name === 'reply'}
+    <path d="M6.25 4.25L2.75 7.5l3.5 3.25" />
+    <path d="M2.75 7.5h6.5A4 4 0 0 1 13.25 11.5v1.25" />
+  {:else if name === 'check'}
+    <path d="M3 8.5l3.25 3.25L13 4.75" />
+  {:else if name === 'edit'}
+    <path d="M11.25 2.25l2.5 2.5L5.5 13H3v-2.5l8.25-8.25Z" />
+  {:else if name === 'eye'}
+    <path d="M1.5 8s2.5-4.25 6.5-4.25S14.5 8 14.5 8s-2.5 4.25-6.5 4.25S1.5 8 1.5 8Z" />
+    <circle cx="8" cy="8" r="1.75" />
+  {:else if name === 'external-link'}
+    <path d="M9.5 2.5h4v4" />
+    <path d="M13.5 2.5L7.5 8.5" />
+    <path d="M12 8.75v3.5a1.25 1.25 0 0 1-1.25 1.25h-7a1.25 1.25 0 0 1-1.25-1.25v-7A1.25 1.25 0 0 1 3.75 4h3.5" />
   {/if}
 </svg>

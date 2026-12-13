@@ -24,6 +24,16 @@ export function formatDurationMs(ms?: number | null): string {
   return `${min}m ${rem}s`;
 }
 
+export function formatBytes(bytes?: number | null): string {
+  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KiB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(2)} MiB`;
+  return `${(mb / 1024).toFixed(2)} GiB`;
+}
+
 export function formatTokens(n?: number | null): string {
   if (n === null || n === undefined) return '0';
   return n.toLocaleString('en-US');
@@ -37,6 +47,31 @@ export function formatUSD(usd?: number | null): string {
 export function formatUTC(ts?: string | null): string {
   if (!ts) return '—';
   return ts.replace('T', ' ').replace('Z', ' UTC');
+}
+
+export function isImageMimeType(mime?: string | null): boolean {
+  if (!mime) return false;
+  const base = mime.split(';')[0].trim().toLowerCase();
+  return (
+    base === 'image/png' ||
+    base === 'image/jpeg' ||
+    base === 'image/jpg' ||
+    base === 'image/webp' ||
+    base === 'image/gif'
+  );
+}
+
+export function isTextMimeType(mime?: string | null): boolean {
+  if (!mime) return true;
+  const base = mime.split(';')[0].trim().toLowerCase();
+  return (
+    base.startsWith('text/') ||
+    base === 'application/json' ||
+    base === 'application/xml' ||
+    base === 'application/sarif+json' ||
+    base.endsWith('+json') ||
+    base.endsWith('+xml')
+  );
 }
 
 export function parseJSONSafe<T>(raw: string | null | undefined, fallback: T): T {
@@ -56,10 +91,22 @@ export function parseRepoPolicy(raw?: string | null): RepoPolicy {
     require_verification: true,
     require_hitl_untaint_before_write: false,
     allow_clean_agents_md_edit: false,
-    debounce_window_sec: 20
+    sensitive_path_globs: [],
+    protected_branches: [],
+    debounce_window_sec: 20,
+    read_deny_path_globs: [],
+    secret_scan_push_enabled: null,
+    require_attestation_on_merge: false,
+    require_codeowners: false
   };
   const parsed = parseJSONSafe<Partial<RepoPolicy>>(raw, {});
-  return { ...defaults, ...parsed };
+  return {
+    ...defaults,
+    ...parsed,
+    sensitive_path_globs: Array.isArray(parsed.sensitive_path_globs) ? parsed.sensitive_path_globs : [],
+    protected_branches: Array.isArray(parsed.protected_branches) ? parsed.protected_branches : [],
+    read_deny_path_globs: Array.isArray(parsed.read_deny_path_globs) ? parsed.read_deny_path_globs : []
+  };
 }
 
 export function parseStructuredPlan(intent: Intent): StructuredPlan {
@@ -145,8 +192,13 @@ export function normalizeBundle(bundle: VerificationBundle): NormalizedBundleVie
   const affectedSubsetOnly = bundle.test_summary?.affected_subset_only ?? false;
   const failedTests = bundle.test_summary?.failed_tests ?? [];
 
-  const covDelta = bundle.coverage_delta?.delta_pct ?? bundle.coverage_delta_pct ?? null;
-  const coverageAvailable = bundle.coverage_delta?.available ?? covDelta !== null;
+  const covDelta =
+    bundle.coverage_delta?.delta_pct ??
+    bundle.coverage_report?.delta_pct ??
+    bundle.coverage_delta_pct ??
+    null;
+  const coverageAvailable =
+    bundle.coverage_delta?.available ?? (covDelta !== null || Boolean(bundle.coverage_report));
 
   let staticChecks: StaticCheckResult[] = bundle.static_checks ?? [];
   if (staticChecks.length === 0 && bundle.sast_summary_json) {
@@ -174,8 +226,8 @@ export function normalizeBundle(bundle: VerificationBundle): NormalizedBundleVie
     affectedSubsetOnly,
     failedTests,
     coverageAvailable,
-    coverageBefore: bundle.coverage_delta?.line_pct_before ?? null,
-    coverageAfter: bundle.coverage_delta?.line_pct_after ?? null,
+    coverageBefore: bundle.coverage_delta?.line_pct_before ?? bundle.coverage_report?.base_line_rate_pct ?? null,
+    coverageAfter: bundle.coverage_delta?.line_pct_after ?? bundle.coverage_report?.line_rate_pct ?? null,
     coverageDeltaPct: covDelta,
     staticChecks,
     isFlaky,
@@ -191,6 +243,8 @@ export function statusBadgeClasses(status: string): string {
   switch (status) {
     case 'merged':
     case 'completed':
+    case 'immutable':
+    case 'winner':
       return 'bg-gh-done-subtle text-gh-done border-gh-done-border';
     case 'passed':
     case 'approved':
@@ -201,8 +255,11 @@ export function statusBadgeClasses(status: string): string {
     case 'succeeded':
     case 'resolved':
     case 'open':
+    case 'active':
+    case 'published':
       return 'bg-gh-success-subtle text-gh-success border-gh-success-border';
     case 'failed':
+    case 'error':
     case 'conflicted':
     case 'changes_requested':
     case 'quarantined':
@@ -213,6 +270,7 @@ export function statusBadgeClasses(status: string): string {
     case 'aborted':
     case 'abandoned':
     case 'closed':
+    case 'disabled':
       return 'bg-gh-danger-subtle text-gh-danger border-gh-danger-border';
     case 'flaky':
     case 'tainted':
@@ -221,10 +279,15 @@ export function statusBadgeClasses(status: string): string {
     case 'suggestion':
     case 'merging':
     case 'waiting_hitl':
+    case 'prerelease':
+    case 'archived':
       return 'bg-gh-attention-subtle text-gh-attention border-gh-attention-border';
     case 'in_progress':
     case 'running':
     case 'planning':
+    case 'note':
+    case 'admin':
+    case 'owner':
       return 'bg-gh-accent-subtle text-gh-accent border-gh-accent-border';
     default:
       return 'bg-gh-subtle text-gh-muted border-gh-border';

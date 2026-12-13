@@ -99,12 +99,26 @@ export interface ParsedDiffLine {
 
 export interface ParsedDiffHunk {
   header: string;
+  contextHeader?: string;
   hunkHash: string;
   oldStart: number;
   oldLines: number;
   newStart: number;
   newLines: number;
   lines: ParsedDiffLine[];
+}
+
+export interface SplitDiffRow {
+  left: ParsedDiffLine | null;
+  right: ParsedDiffLine | null;
+}
+
+export interface StructuralOutlineItem {
+  id: string;
+  hunkIndex: number;
+  lineNo: number | null;
+  kind: 'hunk' | 'function' | 'type' | 'class' | 'section';
+  label: string;
 }
 
 function syncHunkDigest(text: string): string {
@@ -150,6 +164,17 @@ function findAttribution(
   return null;
 }
 
+function extractRawHunkContexts(raw: string): string[] {
+  const contexts: string[] = [];
+  for (const line of raw.split('\n')) {
+    const m = line.match(/^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@(.*)$/);
+    if (m) {
+      contexts.push((m[1] ?? '').trim());
+    }
+  }
+  return contexts;
+}
+
 export function parseUnifiedFileDiff(
   filePath: string,
   unifiedDiff: string,
@@ -162,6 +187,7 @@ export function parseUnifiedFileDiff(
   }
 
   const language = detectLanguage(filePath, explicitLanguage);
+  const rawContexts = extractRawHunkContexts(raw);
   const normalizedPatch =
     raw.startsWith('diff --git ') || raw.startsWith('--- ')
       ? raw
@@ -175,7 +201,6 @@ export function parseUnifiedFileDiff(
   }
 
   if (!patches || patches.length === 0 || patches.every((p) => !p.hunks || p.hunks.length === 0)) {
-    // Fallback manual line presentation if diff header wasn't parseable as unified hunks.
     const rawLines = raw.split('\n');
     const hunkHash = syncHunkDigest(raw);
     let oldLine = 1;
@@ -238,6 +263,7 @@ export function parseUnifiedFileDiff(
     return [
       {
         header: '@@ -1 +1 @@',
+        contextHeader: rawContexts[0] || undefined,
         hunkHash,
         oldStart: 1,
         oldLines: oldLine - 1,
@@ -249,10 +275,14 @@ export function parseUnifiedFileDiff(
   }
 
   const out: ParsedDiffHunk[] = [];
+  let hunkCounter = 0;
   for (const patch of patches) {
     for (const hunk of patch.hunks) {
-      const header = `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`;
-      const hunkHash = syncHunkDigest(`${header}\n${hunk.lines.join('\n')}`);
+      const ctxSuffix = rawContexts[hunkCounter] || '';
+      hunkCounter += 1;
+      const headerBase = `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`;
+      const header = ctxSuffix ? `${headerBase} ${ctxSuffix}` : headerBase;
+      const hunkHash = syncHunkDigest(`${headerBase}\n${hunk.lines.join('\n')}`);
       let oldLine = hunk.oldStart;
       let newLine = hunk.newStart;
       const lines: ParsedDiffLine[] = [];
@@ -314,6 +344,7 @@ export function parseUnifiedFileDiff(
 
       out.push({
         header,
+        contextHeader: ctxSuffix || undefined,
         hunkHash,
         oldStart: hunk.oldStart,
         oldLines: hunk.oldLines,
@@ -324,4 +355,132 @@ export function parseUnifiedFileDiff(
     }
   }
   return out;
+}
+
+/**
+ * Pairs unified diff lines into side-by-side split diff rows (base on left, head on right).
+ * Consecutive deletion and addition runs are zipped together row-by-row for clean visual comparison.
+ */
+export function buildSplitRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
+  const rows: SplitDiffRow[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (cur.kind === 'context' || cur.kind === 'meta') {
+      rows.push({ left: cur, right: cur });
+      i += 1;
+      continue;
+    }
+
+    if (cur.kind === 'del') {
+      const dels: ParsedDiffLine[] = [];
+      while (i < lines.length && lines[i].kind === 'del') {
+        dels.push(lines[i]);
+        i += 1;
+      }
+      const adds: ParsedDiffLine[] = [];
+      while (i < lines.length && lines[i].kind === 'add') {
+        adds.push(lines[i]);
+        i += 1;
+      }
+      const count = Math.max(dels.length, adds.length);
+      for (let k = 0; k < count; k += 1) {
+        rows.push({
+          left: dels[k] ?? null,
+          right: adds[k] ?? null
+        });
+      }
+      continue;
+    }
+
+    // Standalone addition run
+    rows.push({ left: null, right: cur });
+    i += 1;
+  }
+
+  return rows;
+}
+
+const SYMBOL_PATTERNS: Array<{ kind: StructuralOutlineItem['kind']; re: RegExp }> = [
+  // Go func / method
+  { kind: 'function', re: /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/ },
+  // Go / TS type / interface / struct
+  { kind: 'type', re: /^\s*(?:export\s+)?(?:type|interface)\s+([A-Za-z_][A-Za-z0-9_]*)/ },
+  // TS / JS function
+  { kind: 'function', re: /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/ },
+  // Class (TS / JS / Python)
+  { kind: 'class', re: /^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)/ },
+  // Python def
+  { kind: 'function', re: /^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/ },
+  // Rust fn / struct / enum / trait / impl
+  { kind: 'function', re: /^\s*(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)/ },
+  { kind: 'type', re: /^\s*(?:pub(?:\([^)]+\))?\s+)?(?:struct|enum|trait|impl)\s+([A-Za-z_][A-Za-z0-9_<>]*)/ },
+  // Markdown section headings
+  { kind: 'section', re: /^\s*#{1,3}\s+(.{2,64})$/ }
+];
+
+/**
+ * Extracts a lightweight structural hunk + symbol outline for a diff file so reviewers
+ * can jump directly to modified functions, types, classes, or hunk headers.
+ */
+export function extractStructuralOutline(
+  filePath: string,
+  hunks: ParsedDiffHunk[]
+): StructuralOutlineItem[] {
+  const items: StructuralOutlineItem[] = [];
+  const seenLabels = new Set<string>();
+
+  hunks.forEach((hunk, hunkIndex) => {
+    const ctx = hunk.contextHeader?.trim();
+    if (ctx) {
+      const label = ctx.length > 56 ? `${ctx.slice(0, 55)}…` : ctx;
+      const dedupKey = `hunk:${hunkIndex}:${label}`;
+      if (!seenLabels.has(dedupKey)) {
+        seenLabels.add(dedupKey);
+        items.push({
+          id: `${filePath}::hunk-${hunkIndex}`,
+          hunkIndex,
+          lineNo: hunk.newStart,
+          kind: 'hunk',
+          label
+        });
+      }
+    }
+
+    for (const line of hunk.lines) {
+      if (line.kind !== 'add' && line.kind !== 'context') continue;
+      for (const pat of SYMBOL_PATTERNS) {
+        const m = line.content.match(pat.re);
+        if (m && m[1]) {
+          const symName = m[1].trim();
+          const dedupKey = `sym:${pat.kind}:${symName}`;
+          if (!seenLabels.has(dedupKey)) {
+            seenLabels.add(dedupKey);
+            items.push({
+              id: `${filePath}::hunk-${hunkIndex}::L${line.newLine ?? hunk.newStart}`,
+              hunkIndex,
+              lineNo: line.newLine ?? hunk.newStart,
+              kind: pat.kind,
+              label: symName
+            });
+          }
+          break;
+        }
+      }
+    }
+
+    // Fallback hunk anchor if no context header or symbols were found in this hunk.
+    if (!items.some((it) => it.hunkIndex === hunkIndex)) {
+      items.push({
+        id: `${filePath}::hunk-${hunkIndex}`,
+        hunkIndex,
+        lineNo: hunk.newStart,
+        kind: 'hunk',
+        label: `@@ +${hunk.newStart},${hunk.newLines} @@`
+      });
+    }
+  });
+
+  return items;
 }

@@ -2,6 +2,7 @@
   import type {
     AgentIdentity,
     CapabilityToken,
+    ChangeStack,
     Intent,
     IntentStatus,
     PlanDecisionValue
@@ -15,7 +16,16 @@
     solidStatePillClasses,
     statusBadgeClasses
   } from '../format';
+  import { renderMarkdownSafe } from '../markdown';
   import Icons from './Icons.svelte';
+
+  interface PlanStepDraft {
+    order: number;
+    title: string;
+    rationale: string;
+    filesText: string;
+    dependsOnText: string;
+  }
 
   interface Props {
     owner: string;
@@ -23,6 +33,9 @@
     intents: Intent[];
     agents: AgentIdentity[];
     tokens: CapabilityToken[];
+    selectedIntentId?: string;
+    onSelectIntent?: (intentId: string) => void;
+    onJumpToStack?: (stackId: string) => void;
     onRefreshIntents: () => Promise<void>;
     onRefreshTokens: () => Promise<void>;
     onNotify: (kind: 'success' | 'error', message: string) => void;
@@ -34,13 +47,20 @@
     intents,
     agents,
     tokens,
+    selectedIntentId = '',
+    onSelectIntent,
+    onJumpToStack,
     onRefreshIntents,
     onRefreshTokens,
     onNotify
   }: Props = $props();
 
   let statusFilter = $state<IntentStatus | ''>('');
-  let selectedIntentId = $state('');
+  let localSelectedIntentId = $state('');
+
+  // Linked ChangeStacks fetched from GET /intents/{intent_id}
+  let linkedStacks = $state<ChangeStack[]>([]);
+  let loadingLinkedStacks = $state(false);
 
   // New Intent form
   let showCreateForm = $state(false);
@@ -50,12 +70,12 @@
   let newAgentId = $state('');
   let creatingIntent = $state(false);
 
-  // Manual Propose Plan drawer
+  // Multi-Step Plan Editor
   let showProposePlan = $state(false);
   let planSummary = $state('');
-  let planStepTitle = $state('');
-  let planStepRationale = $state('');
-  let planStepFiles = $state('');
+  let planSteps = $state<PlanStepDraft[]>([
+    { order: 1, title: '', rationale: '', filesText: '', dependsOnText: '' }
+  ]);
   let planGlobsText = $state('');
   let planCommandsText = $state('go test ./...');
   let proposingPlan = $state(false);
@@ -67,12 +87,18 @@
   let tokenIdToUnlock = $state('');
   let submittingDecision = $state(false);
 
+  $effect(() => {
+    if (selectedIntentId) {
+      localSelectedIntentId = selectedIntentId;
+    }
+  });
+
   const filteredIntents = $derived(
     statusFilter ? intents.filter((i) => i.status === statusFilter) : intents
   );
 
   const activeIntent = $derived<Intent | null>(
-    filteredIntents.find((i) => i.id === selectedIntentId) ?? filteredIntents[0] ?? null
+    filteredIntents.find((i) => i.id === localSelectedIntentId) ?? filteredIntents[0] ?? null
   );
 
   const activePlan = $derived(activeIntent ? parseStructuredPlan(activeIntent) : null);
@@ -82,6 +108,11 @@
     activeIntent ? tokens.filter((t) => !t.revoked_at && t.intent_id === activeIntent.id) : []
   );
 
+  function selectIntent(id: string) {
+    localSelectedIntentId = id;
+    onSelectIntent?.(id);
+  }
+
   $effect(() => {
     if (activeIntent && activePlan) {
       const globs = activePlan.target_path_globs ?? [];
@@ -89,6 +120,76 @@
       tokenIdToUnlock = intentTokens[0]?.id ?? '';
     }
   });
+
+  // Load linked ChangeStacks via GET /intents/{intent_id}
+  $effect(() => {
+    const o = owner;
+    const r = repo;
+    const intent = activeIntent;
+    if (!o || !r || !intent) {
+      linkedStacks = [];
+      return;
+    }
+    let cancelled = false;
+    loadingLinkedStacks = true;
+    api
+      .getIntent(o, r, intent.id)
+      .then((res) => {
+        if (!cancelled) {
+          linkedStacks = Array.isArray(res.stacks) ? res.stacks : [];
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          linkedStacks = [];
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          loadingLinkedStacks = false;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function openPlanEditorWithExisting() {
+    if (activePlan && (activePlan.planned_changes?.length ?? 0) > 0) {
+      planSummary = activePlan.summary || '';
+      planSteps = (activePlan.planned_changes ?? []).map((st, idx) => ({
+        order: st.order || idx + 1,
+        title: st.title || '',
+        rationale: st.rationale || '',
+        filesText: (st.files ?? []).join(', '),
+        dependsOnText: (st.depends_on_orders ?? []).join(', ')
+      }));
+      planGlobsText = (activePlan.target_path_globs ?? []).join('\n');
+      planCommandsText = (activePlan.test_strategy?.commands ?? ['go test ./...']).join('\n');
+    } else if (planSteps.length === 0) {
+      planSteps = [{ order: 1, title: '', rationale: '', filesText: '', dependsOnText: '' }];
+    }
+    showProposePlan = !showProposePlan;
+  }
+
+  function addPlanStep() {
+    const nextOrder = planSteps.length > 0 ? Math.max(...planSteps.map((s) => s.order)) + 1 : 1;
+    planSteps = [
+      ...planSteps,
+      {
+        order: nextOrder,
+        title: '',
+        rationale: '',
+        filesText: '',
+        dependsOnText: nextOrder > 1 ? String(nextOrder - 1) : ''
+      }
+    ];
+  }
+
+  function removePlanStep(idx: number) {
+    if (planSteps.length <= 1) return;
+    planSteps = planSteps.filter((_, i) => i !== idx).map((s, i) => ({ ...s, order: i + 1 }));
+  }
 
   async function handleCreateIntent(e: SubmitEvent) {
     e.preventDefault();
@@ -110,7 +211,7 @@
       newCriteriaText = '';
       showCreateForm = false;
       await onRefreshIntents();
-      selectedIntentId = created.id;
+      selectIntent(created.id);
       onNotify('success', `Created Intent #${created.sequence_no}: ${created.title}`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to create intent');
@@ -124,10 +225,6 @@
     if (!activeIntent || !planSummary.trim()) return;
     proposingPlan = true;
     try {
-      const files = planStepFiles
-        .split(/[,\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
       const globs = planGlobsText
         .split(/[,\n]/)
         .map((s) => s.trim())
@@ -137,24 +234,37 @@
         .map((s) => s.trim())
         .filter(Boolean);
 
+      const planned_changes = planSteps.map((step, idx) => {
+        const files = step.filesText
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const deps = step.dependsOnText
+          .split(/[,\s]+/)
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0);
+        return {
+          order: Number(step.order) > 0 ? Number(step.order) : idx + 1,
+          title: step.title.trim() || `Step ${idx + 1}`,
+          rationale: step.rationale.trim() || planSummary.trim(),
+          files: files.length > 0 ? files : ['**'],
+          depends_on_orders: deps.length > 0 ? deps : undefined
+        };
+      });
+
+      const allStepFiles = planned_changes.flatMap((c) => c.files).filter((f) => f !== '**');
+
       await api.proposeIntentPlan(owner, repo, activeIntent.id, {
         summary: planSummary.trim(),
-        planned_changes: [
-          {
-            order: 1,
-            title: planStepTitle.trim() || 'Implement planned changes',
-            rationale: planStepRationale.trim() || planSummary.trim(),
-            files: files.length > 0 ? files : ['**']
-          }
-        ],
-        target_path_globs: globs.length > 0 ? globs : files.length > 0 ? files : ['**'],
+        planned_changes,
+        target_path_globs: globs.length > 0 ? globs : allStepFiles.length > 0 ? allStepFiles : ['**'],
         test_strategy: {
           commands: commands.length > 0 ? commands : ['go test ./...']
         }
       });
       showProposePlan = false;
       await onRefreshIntents();
-      onNotify('success', `Plan proposed for Intent #${activeIntent.sequence_no}`);
+      onNotify('success', `Plan (${planned_changes.length} step${planned_changes.length === 1 ? '' : 's'}) proposed for Intent #${activeIntent.sequence_no}`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to propose plan');
     } finally {
@@ -288,7 +398,7 @@
             <button
               type="button"
               data-testid="intent-item-{item.id}"
-              onclick={() => (selectedIntentId = item.id)}
+              onclick={() => selectIntent(item.id)}
               class="block w-full border-l-2 px-3 py-2.5 text-left transition-colors {isSelected
                 ? 'border-l-gh-accent-emphasis bg-gh-accent-subtle/60'
                 : 'border-l-transparent bg-gh-canvas hover:bg-gh-subtle'}"
@@ -331,7 +441,7 @@
     </section>
   </aside>
 
-  <!-- Right Pane: GitHub Issue Detail + Structured Plan + HITL-1 Plan Gate -->
+  <!-- Right Pane: GitHub Issue Detail + Linked ChangeStacks + Multi-Step Plan + HITL-1 Plan Gate -->
   <main class="space-y-5 lg:col-span-8 xl:col-span-9">
     {#if !activeIntent}
       <div class="gh-box border-dashed p-10 text-center text-sm text-gh-muted">
@@ -372,7 +482,7 @@
             <button
               type="button"
               data-testid="toggle-propose-plan-btn"
-              onclick={() => (showProposePlan = !showProposePlan)}
+              onclick={openPlanEditorWithExisting}
               class="gh-btn"
             >
               <Icons name={showProposePlan ? 'x' : 'plus'} size={13} class="text-gh-muted" />
@@ -381,44 +491,90 @@
           {/if}
         </div>
 
+        <!-- Multi-Step Plan Editor -->
         {#if showProposePlan}
           <form
             onsubmit={handleProposePlan}
             class="gh-box mt-4 overflow-hidden"
             data-testid="propose-plan-form"
           >
-            <div class="gh-box-header px-4 py-2 text-xs font-semibold text-gh-fg">
-              Propose Structured Plan (transitions Intent → <code class="font-mono text-gh-attention">plan_pending</code>)
+            <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs font-semibold text-gh-fg">
+              <span>Propose Multi-Step Structured Plan (transitions Intent → <code class="font-mono text-gh-attention">plan_pending</code>)</span>
+              <button
+                type="button"
+                data-testid="add-plan-step-btn"
+                onclick={addPlanStep}
+                class="gh-btn py-0.5 text-[11px]"
+              >
+                <Icons name="plus" size={12} />
+                <span>Add Step</span>
+              </button>
             </div>
-            <div class="space-y-2.5 p-4">
+            <div class="space-y-3 p-4">
               <textarea
                 rows="2"
                 required
                 bind:value={planSummary}
                 data-testid="propose-plan-summary"
-                placeholder="Plan summary (min 10 chars)…"
+                placeholder="Plan summary (Markdown supported, min 10 chars)…"
                 class="gh-input w-full"
               ></textarea>
-              <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
-                <input
-                  type="text"
-                  bind:value={planStepTitle}
-                  placeholder="Step #1 title"
-                  class="gh-input"
-                />
-                <input
-                  type="text"
-                  bind:value={planStepFiles}
-                  placeholder="Step #1 files (comma-separated, e.g. internal/auth/token.go)"
-                  class="gh-input font-mono"
-                />
+
+              <div class="space-y-2.5">
+                {#each planSteps as step, idx (`plan-step-${idx}`)}
+                  <div class="rounded-md border border-gh-border bg-gh-subtle/50 p-3 text-xs" data-testid="plan-step-editor-row">
+                    <div class="mb-2 flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-2">
+                        <span class="font-semibold text-gh-fg">Step Order</span>
+                        <input
+                          type="number"
+                          min="1"
+                          bind:value={step.order}
+                          class="gh-input w-16 py-0.5 font-mono text-[11px]"
+                        />
+                      </div>
+                      {#if planSteps.length > 1}
+                        <button
+                          type="button"
+                          onclick={() => removePlanStep(idx)}
+                          class="gh-btn-danger px-2 py-0.5 text-[11px]"
+                        >
+                          Remove
+                        </button>
+                      {/if}
+                    </div>
+                    <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
+                      <input
+                        type="text"
+                        bind:value={step.title}
+                        placeholder="Step #{step.order} title"
+                        class="gh-input"
+                      />
+                      <input
+                        type="text"
+                        bind:value={step.filesText}
+                        placeholder="Target files (comma-separated, e.g. internal/auth/token.go)"
+                        class="gh-input font-mono"
+                      />
+                    </div>
+                    <div class="mt-2 grid grid-cols-1 gap-2 md:grid-cols-3">
+                      <input
+                        type="text"
+                        bind:value={step.rationale}
+                        placeholder="Step #{step.order} description / rationale"
+                        class="gh-input md:col-span-2"
+                      />
+                      <input
+                        type="text"
+                        bind:value={step.dependsOnText}
+                        placeholder="depends_on_orders (e.g. 1, 2)"
+                        class="gh-input font-mono"
+                      />
+                    </div>
+                  </div>
+                {/each}
               </div>
-              <input
-                type="text"
-                bind:value={planStepRationale}
-                placeholder="Step #1 rationale"
-                class="gh-input w-full"
-              />
+
               <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
                 <textarea
                   rows="2"
@@ -448,7 +604,61 @@
         {/if}
       </section>
 
-      <!-- Specification Box (GitHub Issue Body) -->
+      <!-- Linked ChangeStacks Card (Best-of-N Candidates & Direct Navigation) -->
+      <section class="gh-box overflow-hidden" data-testid="intent-linked-stacks">
+        <div class="gh-box-header flex items-center justify-between gap-2 px-4 py-2 text-xs">
+          <div class="flex items-center gap-2 font-semibold text-gh-fg">
+            <Icons name="git-pull-request" size={14} class="text-gh-success" />
+            <span>Linked ChangeStacks</span>
+            <span class="gh-counter">{linkedStacks.length}</span>
+          </div>
+          {#if loadingLinkedStacks}
+            <span class="font-mono text-[11px] text-gh-muted">Loading…</span>
+          {/if}
+        </div>
+        {#if linkedStacks.length === 0}
+          <div class="px-4 py-3 text-xs text-gh-muted">
+            No ChangeStacks linked to Intent #{activeIntent.sequence_no} yet.
+          </div>
+        {:else}
+          <div class="divide-y divide-gh-border-muted">
+            {#each linkedStacks as st (st.id)}
+              <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-gh-subtle/60">
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="linked-stack-jump-{st.id}"
+                    onclick={() => onJumpToStack?.(st.id)}
+                    class="truncate font-semibold text-gh-accent hover:underline"
+                  >
+                    #{st.sequence_no} {st.title}
+                  </button>
+                  <span class="gh-label border uppercase {statusBadgeClasses(st.status)}">{st.status}</span>
+                  {#if st.is_selected}
+                    <span class="gh-label border border-gh-done-border bg-gh-done-subtle text-gh-done">
+                      <Icons name="award" size={10} /> Winner{#if st.rank} #{st.rank}{/if}
+                    </span>
+                  {:else if st.rank}
+                    <span class="gh-label border border-gh-border bg-gh-subtle font-mono text-gh-muted">
+                      rank #{st.rank}
+                    </span>
+                  {/if}
+                  <span class="font-mono text-[11px] text-gh-muted">→ {st.target_branch}</span>
+                </div>
+                <button
+                  type="button"
+                  onclick={() => onJumpToStack?.(st.id)}
+                  class="gh-btn py-0.5 text-[11px]"
+                >
+                  Open Stack
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+
+      <!-- Specification Box (Safe Markdown Rendering) -->
       <section class="gh-box overflow-hidden">
         <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
           <div class="flex items-center gap-2 font-semibold text-gh-fg">
@@ -461,7 +671,13 @@
           <span class="font-mono text-[11px] text-gh-muted">id:{shortID(activeIntent.id, 14)}</span>
         </div>
         <div class="p-4">
-          <pre class="whitespace-pre-wrap font-sans text-sm leading-relaxed text-gh-fg">{activeIntent.spec_markdown || '(empty specification)'}</pre>
+          {#if activeIntent.spec_markdown}
+            <div class="gh-markdown" data-testid="intent-spec-markdown">
+              {@html renderMarkdownSafe(activeIntent.spec_markdown)}
+            </div>
+          {:else}
+            <p class="text-xs text-gh-muted">(empty specification)</p>
+          {/if}
           {#if activeCriteria.length > 0}
             <div class="mt-4 border-t border-gh-border-muted pt-3">
               <div class="text-xs font-semibold text-gh-fg">Acceptance Criteria</div>
@@ -494,7 +710,9 @@
 
           <div class="space-y-4 p-4">
             {#if activePlan.summary}
-              <p class="whitespace-pre-wrap text-sm leading-relaxed text-gh-fg">{activePlan.summary}</p>
+              <div class="gh-markdown">
+                {@html renderMarkdownSafe(activePlan.summary)}
+              </div>
             {/if}
 
             {#if activePlan.planned_changes && activePlan.planned_changes.length > 0}

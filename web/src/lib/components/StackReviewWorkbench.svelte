@@ -4,7 +4,9 @@
     Change,
     ChangeDiffResponse,
     ChangeStack,
+    CodeOwnersResponse,
     CommentSeverity,
+    DiagnosticAnnotation,
     ReviewComment,
     ReviewDecision,
     ReviewDecisionValue,
@@ -14,6 +16,7 @@
   } from '../types';
   import * as api from '../api';
   import { formatUTC, shortID, solidStatePillClasses, statusBadgeClasses } from '../format';
+  import { renderMarkdownSafe } from '../markdown';
   import Icons from './Icons.svelte';
   import DiffViewer from './DiffViewer.svelte';
   import EvidencePanel from './EvidencePanel.svelte';
@@ -27,6 +30,7 @@
     selectedStackId: string;
     selectedStack: ChangeStack | null;
     selectedJJChangeId: string;
+    refreshSignal?: number;
     onSelectStack: (stackId: string) => void;
     onSelectChange: (jjChangeId: string) => void;
     onRefreshStacks: () => Promise<void>;
@@ -40,6 +44,7 @@
     selectedStackId,
     selectedStack,
     selectedJJChangeId,
+    refreshSignal = 0,
     onSelectStack,
     onSelectChange,
     onRefreshStacks,
@@ -54,6 +59,7 @@
   let reviews = $state<ReviewDecision[]>([]);
   let verifications = $state<VerificationBundle[]>([]);
   let agentRuns = $state<AgentRun[]>([]);
+  let codeOwners = $state<CodeOwnersResponse | null>(null);
   let loadingChangeDetails = $state(false);
   let detailError = $state<string | null>(null);
 
@@ -66,6 +72,13 @@
   let triggeringVerification = $state(false);
   let mergingStack = $state(false);
   let mergeUptoJJChangeId = $state('');
+
+  // Stack lifecycle controls (close / reopen / rebase / best-of-N)
+  let showCloseConfirm = $state(false);
+  let closeReason = $state('');
+  let lifecycleBusy = $state(false);
+  let selectingWinnerId = $state<string | null>(null);
+  let rankDraft = $state<number>(1);
 
   const filteredStacks = $derived(
     statusFilter ? stacks.filter((s) => s.status === statusFilter) : stacks
@@ -86,16 +99,45 @@
   const openStackCount = $derived(stacks.filter((s) => s.status === 'open' || s.status === 'merging').length);
   const mergedStackCount = $derived(stacks.filter((s) => s.status === 'merged').length);
 
+  // Best-of-N peer candidate stacks sharing the same intent_id
+  const peerCandidates = $derived.by(() => {
+    const intentId = selectedStack?.intent_id;
+    if (!intentId) return [] as ChangeStack[];
+    return stacks
+      .filter((s) => s.intent_id === intentId)
+      .sort((a, b) => {
+        if (Boolean(a.is_selected) !== Boolean(b.is_selected)) return a.is_selected ? -1 : 1;
+        const ra = a.rank ?? 9999;
+        const rb = b.rank ?? 9999;
+        if (ra !== rb) return ra - rb;
+        return a.sequence_no - b.sequence_no;
+      });
+  });
+
+  // Aggregate SARIF diagnostics from latest verification bundle(s) for inline DiffViewer annotations
+  const activeDiagnostics = $derived.by<DiagnosticAnnotation[]>(() => {
+    const out: DiagnosticAnnotation[] = [];
+    for (const b of verifications) {
+      if (Array.isArray(b.diagnostics) && b.diagnostics.length > 0) {
+        out.push(...b.diagnostics);
+        break; // use latest bundle with diagnostics
+      }
+    }
+    return out;
+  });
+
   $effect(() => {
     const ch = activeChange;
     const o = owner;
     const r = repo;
+    const _sig = refreshSignal;
     if (!o || !r || !ch) {
       diffData = null;
       comments = [];
       reviews = [];
       verifications = [];
       agentRuns = [];
+      codeOwners = null;
       return;
     }
     selectedRevisionId = '';
@@ -129,6 +171,15 @@
       reviews = reviewRes;
       verifications = verifRes;
       agentRuns = runRes;
+
+      const filePaths = (diffRes?.files ?? []).map((f) => f.path).filter(Boolean);
+      if (filePaths.length > 0) {
+        codeOwners = await api
+          .getCodeOwners(o, r, selectedStack?.target_branch, filePaths)
+          .catch(() => null);
+      } else {
+        codeOwners = null;
+      }
     } finally {
       loadingChangeDetails = false;
     }
@@ -142,6 +193,7 @@
 
   async function handleCreateComment(payload: {
     change_revision_id: string;
+    parent_comment_id?: string | null;
     file_path?: string;
     line_start?: number;
     line_end?: number;
@@ -149,6 +201,7 @@
     severity: CommentSeverity;
     anchor_hunk_hash?: string;
     body_markdown: string;
+    suggested_patch?: string;
   }) {
     if (!activeChange) return;
     submittingComment = true;
@@ -160,6 +213,30 @@
       onNotify('error', err instanceof Error ? err.message : 'Failed to create comment');
     } finally {
       submittingComment = false;
+    }
+  }
+
+  async function handleResolveComment(commentId: string) {
+    if (!activeChange) return;
+    try {
+      await api.resolveComment(owner, repo, activeChange.jj_change_id, commentId);
+      comments = await api.listComments(owner, repo, activeChange.jj_change_id);
+      onNotify('success', 'Comment marked resolved');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to resolve comment');
+    }
+  }
+
+  async function handleApplySuggestion(commentId: string) {
+    if (!activeChange) return;
+    try {
+      const res = await api.applySuggestion(owner, repo, activeChange.jj_change_id, commentId);
+      await onRefreshStacks();
+      await loadChangeArtifacts(owner, repo, activeChange.jj_change_id);
+      const revNo = res.revision?.revision_no ?? res.revision_no;
+      onNotify('success', revNo ? `Applied suggested change → revision #${revNo}` : 'Applied suggested change');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to apply suggestion');
     }
   }
 
@@ -235,6 +312,74 @@
       onNotify('error', err instanceof Error ? err.message : 'Merge stack blocked by gate');
     } finally {
       mergingStack = false;
+    }
+  }
+
+  async function handleCloseStack() {
+    if (!selectedStack) return;
+    lifecycleBusy = true;
+    try {
+      await api.closeStack(owner, repo, selectedStack.id, closeReason.trim());
+      showCloseConfirm = false;
+      closeReason = '';
+      await onRefreshStacks();
+      onNotify('success', `Closed ChangeStack #${selectedStack.sequence_no}`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to close stack');
+    } finally {
+      lifecycleBusy = false;
+    }
+  }
+
+  async function handleReopenStack() {
+    if (!selectedStack) return;
+    lifecycleBusy = true;
+    try {
+      await api.reopenStack(owner, repo, selectedStack.id);
+      await onRefreshStacks();
+      onNotify('success', `Reopened ChangeStack #${selectedStack.sequence_no}`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to reopen stack');
+    } finally {
+      lifecycleBusy = false;
+    }
+  }
+
+  async function handleRebaseStack() {
+    if (!selectedStack) return;
+    lifecycleBusy = true;
+    try {
+      const res = await api.rebaseStack(owner, repo, selectedStack.id);
+      await onRefreshStacks();
+      if (activeChange) {
+        await loadChangeArtifacts(owner, repo, activeChange.jj_change_id);
+      }
+      const conflictNote = res.has_conflicts ? ' (conflicts detected)' : ' (clean)';
+      onNotify(
+        'success',
+        `Rebased ${res.changes?.length ?? 0} change(s) onto trunk ${shortID(res.new_base_commit_sha, 8)}${conflictNote}`
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Rebase onto trunk failed');
+    } finally {
+      lifecycleBusy = false;
+    }
+  }
+
+  async function handleSelectBestOfN(candidateId: string) {
+    if (!selectedStack?.intent_id) return;
+    selectingWinnerId = candidateId;
+    try {
+      await api.selectBestOfNStack(owner, repo, candidateId, {
+        intent_id: selectedStack.intent_id,
+        rank: Number(rankDraft) > 0 ? Number(rankDraft) : 1
+      });
+      await onRefreshStacks();
+      onNotify('success', `Selected stack ${shortID(candidateId, 8)} as Best-of-N winner`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to select Best-of-N winner');
+    } finally {
+      selectingWinnerId = null;
     }
   }
 
@@ -321,6 +466,16 @@
                     <span class="gh-label border uppercase {statusBadgeClasses(stack.status)}">
                       {stack.status}
                     </span>
+                    {#if stack.is_selected}
+                      <span class="gh-label border border-gh-done-border bg-gh-done-subtle text-gh-done">
+                        <Icons name="award" size={10} />
+                        Winner{#if stack.rank} #{stack.rank}{/if}
+                      </span>
+                    {:else if stack.rank}
+                      <span class="gh-label border border-gh-border bg-gh-subtle font-mono text-gh-muted">
+                        rank #{stack.rank}
+                      </span>
+                    {/if}
                     {#if stack.needs_rebase}
                       <span
                         data-testid="stack-needs-rebase-badge"
@@ -403,21 +558,139 @@
   <main class="space-y-5 lg:col-span-8 xl:col-span-9">
     {#if !selectedStack || !activeChange}
       <div class="gh-box border-dashed p-10 text-center text-sm text-gh-muted">
-        Select a ChangeStack and Change on the left to inspect its syntax-highlighted unified diff, Agent Trace line attributions, VerificationBundle checks, and submit HITL review decisions.
+        Select a ChangeStack and Change on the left to inspect its syntax-highlighted unified/split diff, Agent Trace line attributions, VerificationBundle checks, and submit HITL review decisions.
       </div>
     {:else}
+      <!-- Best-of-N Candidate Selector & Ranking Banner -->
+      {#if peerCandidates.length > 1}
+        <section
+          data-testid="best-of-n-banner"
+          class="gh-box overflow-hidden border-gh-done-border"
+        >
+          <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 bg-gh-done-subtle/70 px-4 py-2 text-xs">
+            <div class="flex items-center gap-2 font-semibold text-gh-done">
+              <Icons name="award" size={15} />
+              <span>Best-of-N Candidates for Intent {shortID(selectedStack.intent_id, 10)}</span>
+              <span class="gh-counter">{peerCandidates.length}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <label for="best-of-n-rank" class="text-[11px] text-gh-muted">Rank</label>
+              <input
+                id="best-of-n-rank"
+                type="number"
+                min="1"
+                bind:value={rankDraft}
+                class="gh-input w-14 py-0.5 font-mono text-[11px]"
+              />
+            </div>
+          </div>
+          <div class="divide-y divide-gh-border-muted">
+            {#each peerCandidates as cand (cand.id)}
+              <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs {cand.id === selectedStack.id ? 'bg-gh-accent-subtle/40' : ''}">
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onclick={() => onSelectStack(cand.id)}
+                    class="truncate font-semibold text-gh-accent hover:underline"
+                  >
+                    #{cand.sequence_no} {cand.title}
+                  </button>
+                  <span class="gh-label border uppercase {statusBadgeClasses(cand.status)}">{cand.status}</span>
+                  {#if cand.is_selected}
+                    <span class="gh-label border border-gh-done-border bg-gh-done-subtle text-gh-done">
+                      <Icons name="award" size={10} /> Selected Winner
+                    </span>
+                  {/if}
+                  {#if cand.rank}
+                    <span class="font-mono text-[11px] text-gh-muted">rank #{cand.rank}</span>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  data-testid="select-best-of-n-btn-{cand.id}"
+                  disabled={selectingWinnerId === cand.id}
+                  onclick={() => handleSelectBestOfN(cand.id)}
+                  class={cand.is_selected ? 'gh-btn py-0.5 text-[11px]' : 'gh-btn-primary py-0.5 text-[11px]'}
+                >
+                  {selectingWinnerId === cand.id ? 'Selecting…' : cand.is_selected ? 'Update Rank' : 'Select Winner'}
+                </button>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
+
       <!-- GitHub PR Title Header -->
       <section class="border-b border-gh-border pb-4" data-testid="stack-header">
-        <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <div class="flex flex-wrap items-start justify-between gap-3">
           <h1 class="text-2xl font-semibold tracking-tight text-gh-fg">
             {selectedStack.title}
             <span class="ml-1.5 font-normal text-gh-muted">#{selectedStack.sequence_no}</span>
           </h1>
-          <div class="flex items-center gap-2 font-mono text-xs text-gh-muted">
-            <span class="font-semibold text-gh-success">+{activeChange.additions}</span>
-            <span class="font-semibold text-gh-danger">-{activeChange.deletions}</span>
+
+          <!-- Stack Lifecycle Controls (Rebase / Close / Reopen) -->
+          <div class="flex flex-wrap items-center gap-2">
+            {#if selectedStack.status === 'open'}
+              <button
+                type="button"
+                data-testid="rebase-stack-btn"
+                disabled={lifecycleBusy}
+                onclick={handleRebaseStack}
+                class="gh-btn"
+              >
+                <Icons name="sync" size={13} class="text-gh-accent" />
+                <span>{lifecycleBusy ? 'Working…' : 'Rebase onto Trunk'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="close-stack-toggle-btn"
+                disabled={lifecycleBusy}
+                onclick={() => (showCloseConfirm = !showCloseConfirm)}
+                class="gh-btn-danger"
+              >
+                <Icons name="x-circle" size={13} />
+                <span>Close Stack</span>
+              </button>
+            {:else if selectedStack.status === 'closed'}
+              <button
+                type="button"
+                data-testid="reopen-stack-btn"
+                disabled={lifecycleBusy}
+                onclick={handleReopenStack}
+                class="gh-btn-primary"
+              >
+                <Icons name="git-pull-request" size={13} />
+                <span>{lifecycleBusy ? 'Reopening…' : 'Reopen Stack'}</span>
+              </button>
+            {/if}
+            <div class="flex items-center gap-1.5 font-mono text-xs text-gh-muted">
+              <span class="font-semibold text-gh-success">+{activeChange.additions}</span>
+              <span class="font-semibold text-gh-danger">-{activeChange.deletions}</span>
+            </div>
           </div>
         </div>
+
+        {#if showCloseConfirm && selectedStack.status === 'open'}
+          <div class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-gh-danger-border bg-gh-danger-subtle p-3 text-xs" data-testid="close-stack-confirm">
+            <span class="font-semibold text-gh-danger">Confirm close stack #{selectedStack.sequence_no}:</span>
+            <input
+              type="text"
+              bind:value={closeReason}
+              placeholder="Optional closure reason…"
+              class="gh-input min-w-[200px] flex-1"
+            />
+            <button type="button" onclick={() => (showCloseConfirm = false)} class="gh-btn">Cancel</button>
+            <button
+              type="button"
+              data-testid="close-stack-confirm-btn"
+              disabled={lifecycleBusy}
+              onclick={handleCloseStack}
+              class="gh-btn-danger-solid"
+            >
+              {lifecycleBusy ? 'Closing…' : 'Confirm Close'}
+            </button>
+          </div>
+        {/if}
 
         <div class="mt-2.5 flex flex-wrap items-center gap-2.5 text-xs text-gh-muted">
           <span
@@ -433,6 +706,13 @@
             <code class="rounded bg-gh-accent-subtle px-1.5 py-0.5 font-mono text-gh-accent">{selectedStack.target_branch}</code>
           </span>
 
+          {#if selectedStack.is_selected}
+            <span class="gh-label border border-gh-done-border bg-gh-done-subtle text-gh-done">
+              <Icons name="award" size={11} />
+              Best-of-N Winner{#if selectedStack.rank} (#{selectedStack.rank}){/if}
+            </span>
+          {/if}
+
           {#if selectedStack.needs_rebase}
             <span class="gh-label border border-gh-attention-border bg-gh-attention-subtle text-gh-attention">
               Behind {selectedStack.target_branch} by {selectedStack.behind_trunk_count ?? 1} commit(s)
@@ -447,6 +727,18 @@
 
           {#if selectedStack.intent_id}
             <span class="font-mono text-[11px] text-gh-muted">intent:{shortID(selectedStack.intent_id, 12)}</span>
+          {/if}
+
+          <!-- Matched CODEOWNERS Badge -->
+          {#if codeOwners && codeOwners.found && codeOwners.required_owners.length > 0}
+            <span
+              data-testid="stack-codeowners-badge"
+              title="Matched CODEOWNERS ({codeOwners.path})"
+              class="gh-label border border-gh-accent-border bg-gh-accent-subtle font-mono text-gh-accent"
+            >
+              <Icons name="users" size={11} />
+              CODEOWNERS: {codeOwners.required_owners.join(', ')}
+            </span>
           {/if}
         </div>
 
@@ -531,7 +823,9 @@
               </span>
             </div>
             {#if activeChange.description}
-              <p class="mt-2 text-xs leading-relaxed text-gh-muted">{activeChange.description}</p>
+              <div class="gh-markdown mt-2 text-xs text-gh-muted">
+                {@html renderMarkdownSafe(activeChange.description)}
+              </div>
             {/if}
             <div class="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px] text-gh-muted">
               <span>stack:{shortID(selectedStack.id, 12)}</span>
@@ -610,6 +904,8 @@
               <div class="text-xs text-gh-muted">
                 {#if selectedStack.status === 'merged'}
                   <span class="font-semibold text-gh-done">Stack merged into <code class="font-mono">{selectedStack.target_branch}</code>.</span>
+                {:else if selectedStack.status === 'closed'}
+                  <span class="font-semibold text-gh-danger">Stack is closed. Reopen to resume review or merge.</span>
                 {:else}
                   Rebase &amp; fast-forward serial merge (Human-Only).
                 {/if}
@@ -649,7 +945,7 @@
           </div>
         </section>
 
-        <!-- HITL-2 Review Decision Box (GitHub Finish Your Review style) -->
+        <!-- HITL-2 Review Decision Box -->
         <section class="gh-box overflow-hidden" data-testid="review-decision-panel">
           <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
             <div class="flex items-center gap-2 text-xs font-semibold text-gh-fg">
@@ -788,8 +1084,11 @@
             files={diffData?.files ?? []}
             {comments}
             {agentRuns}
+            diagnostics={activeDiagnostics}
             {submittingComment}
             onCreateComment={handleCreateComment}
+            onResolveComment={handleResolveComment}
+            onApplySuggestion={handleApplySuggestion}
           />
         {/if}
       {/if}
