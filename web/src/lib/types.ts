@@ -43,11 +43,11 @@ export interface SSHPublicKey {
 export interface User {
   id: string;
   username: string;
-  email: string;
+  email?: string;
   display_name: string;
   role: UserRole;
   is_active: boolean;
-  ssh_public_keys_json: string;
+  ssh_public_keys_json?: string;
   created_at: string;
   updated_at: string;
 }
@@ -935,4 +935,216 @@ export interface SSEEvent {
   user_id?: string;
   timestamp: string;
   payload?: Record<string, unknown>;
+}
+
+// --- Platform Directory, Global Search, Profiles, Mission Control & Best-of-N ---
+
+export type RepoListSort = 'updated' | 'name' | 'stacks';
+export type GlobalSearchType = 'all' | 'repos' | 'code' | 'stacks' | 'intents' | 'orgs' | 'users';
+
+export interface RepoListParams {
+  q?: string;
+  visibility?: 'public' | 'internal' | 'private' | '';
+  org?: string;
+  owner?: string;
+  archived?: boolean | 'true' | 'false' | '';
+  sort?: RepoListSort | '';
+  limit?: number;
+  offset?: number;
+  cursor?: string;
+}
+
+export interface RepoSummary extends Repository {
+  owner_username: string;
+  org_slug?: string;
+  org_display_name?: string;
+  open_stacks_count: number;
+  pending_intents_count: number;
+  active_tokens_count: number;
+  tainted_tokens_count: number;
+  releases_count: number;
+  collaborator_count: number;
+}
+
+export interface CodeSearchHit {
+  repo_id: string;
+  repo_slug: string;
+  path: string;
+  line_number: number;
+  line: string;
+  ref: string;
+}
+
+export interface StackSearchHit extends ChangeStack {
+  repo_slug: string;
+  owner_username: string;
+  operator_username?: string;
+  change_count: number;
+}
+
+export interface IntentSearchHit extends Intent {
+  repo_slug: string;
+  linked_stacks_count: number;
+}
+
+export interface OrgSummary extends Organization {
+  member_count: number;
+  team_count: number;
+  repo_count: number;
+  my_role?: OrgRole;
+}
+
+export interface UserSummary extends User {
+  status: 'active' | 'disabled' | string;
+  ssh_key_count: number;
+  owned_repos_count: number;
+  org_count: number;
+}
+
+export interface GlobalSearchCounts {
+  repos: number;
+  code: number;
+  stacks: number;
+  intents: number;
+  orgs: number;
+  users: number;
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  counts: GlobalSearchCounts;
+  repositories: RepoSummary[];
+  code: CodeSearchHit[];
+  stacks: StackSearchHit[];
+  intents: IntentSearchHit[];
+  organizations: OrgSummary[];
+  users: UserSummary[];
+}
+
+export interface OrganizationMembershipView {
+  org_id: string;
+  slug: string;
+  display_name: string;
+  description: string;
+  role: OrgRole;
+  member_count: number;
+  repo_count: number;
+  joined_at: string;
+}
+
+export interface TeamMembershipView {
+  team_id: string;
+  org_id: string;
+  org_slug: string;
+  slug: string;
+  name: string;
+  description: string;
+  role: TeamRole;
+  joined_at: string;
+}
+
+export interface UserProfileResponse {
+  user: UserSummary;
+  ssh_key_count: number;
+  organizations: OrganizationMembershipView[];
+  teams: TeamMembershipView[];
+  repositories: RepoSummary[];
+}
+
+export interface MissionControlSummary {
+  total_repos: number;
+  total_orgs: number;
+  active_agents: number;
+  active_vsc_tokens: number;
+  tainted_tokens: number;
+  pending_hitl1: number;
+  pending_hitl2: number;
+  runs_24h: number;
+  tokens_24h: number;
+  cost_24h_usd: number;
+  verifications_passed_24h: number;
+  verifications_failed_24h: number;
+}
+
+export interface MissionIntentItem extends Intent {
+  repo_slug: string;
+  linked_stacks_count: number;
+}
+
+export interface MissionStackItem extends ChangeStack {
+  repo_slug: string;
+  change_count: number;
+  approved_count: number;
+  verified_passed_count: number;
+  has_conflicts: boolean;
+  tainted: boolean;
+  intent_title?: string;
+}
+
+export interface MissionTokenItem {
+  id: string;
+  token_hint: string;
+  repo_id: string;
+  repo_slug: string;
+  intent_id?: string | null;
+  agent_identity_id: string;
+  agent_name: string;
+  agent_slug: string;
+  operator_id: string;
+  operator_username: string;
+  scopes: string[];
+  spent_cost_usd: number;
+  used_tokens: number;
+  max_tokens?: number | null;
+  max_cost_usd?: number | null;
+  taint_state: TaintState;
+  tainted_at?: string | null;
+  taint_reason?: string | null;
+  expires_at: string;
+  last_used_at?: string | null;
+  created_at: string;
+}
+
+export interface MissionAgentRunItem extends AgentRun {
+  repo_slug: string;
+  agent_name: string;
+  agent_slug: string;
+}
+
+export interface MissionControlResponse {
+  summary: MissionControlSummary;
+  pending_plan_intents: MissionIntentItem[];
+  pending_review_stacks: MissionStackItem[];
+  active_capability_tokens: MissionTokenItem[];
+  recent_agent_runs: MissionAgentRunItem[];
+  registered_agents: AgentIdentity[];
+  recent_audit_events: AuditEvent[];
+}
+
+export interface BestOfNCandidate {
+  stack: ChangeStack;
+  change_count: number;
+  total_additions: number;
+  total_deletions: number;
+  has_conflicts: boolean;
+  tainted: boolean;
+  reviews_approved: number;
+  reviews_changes_requested: number;
+  verify_status: VerificationStatus;
+  tests_passed: number;
+  tests_failed: number;
+  coverage_line_rate?: number | null;
+  coverage_delta?: number | null;
+  sarif_errors: number;
+  sarif_warnings: number;
+  dsse_verified: boolean;
+  total_tokens: number;
+  total_cost_usd: number;
+  duration_ms: number;
+  agent_models: string[];
+}
+
+export interface CompareStacksResponse {
+  intent: Intent;
+  candidates: BestOfNCandidate[];
 }

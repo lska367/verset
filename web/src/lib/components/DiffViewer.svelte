@@ -92,6 +92,9 @@
   let collapsedFiles = $state<Record<string, boolean>>({});
   let viewedFiles = $state<Record<string, boolean>>({});
   let copiedPath = $state<string | null>(null);
+  let showFileTree = $state(true);
+  let fileTreeFilter = $state('');
+  let activeTreePath = $state<string | null>(null);
 
   function setViewMode(mode: 'unified' | 'split') {
     viewMode = mode;
@@ -209,6 +212,30 @@
     if (diagnostics.length === 0) return 0;
     const normFile = normalizePath(filePath);
     return diagnostics.filter((d) => normalizePath(d.path) === normFile).length;
+  }
+
+  function hasErrorDiagnosticForFile(filePath: string): boolean {
+    if (diagnostics.length === 0) return false;
+    const normFile = normalizePath(filePath);
+    return diagnostics.some((d) => normalizePath(d.path) === normFile && d.severity === 'error');
+  }
+
+  function fileCardId(filePath: string): string {
+    return 'diff-file-' + filePath.replace(/[^A-Za-z0-9_-]/g, '_');
+  }
+
+  function splitFilePath(fullPath: string): { dir: string; base: string } {
+    const idx = fullPath.lastIndexOf('/');
+    if (idx === -1) return { dir: '', base: fullPath };
+    return { dir: fullPath.slice(0, idx + 1), base: fullPath.slice(idx + 1) };
+  }
+
+  function selectAndJumpToFile(filePath: string) {
+    activeTreePath = filePath;
+    if (collapsedFiles[filePath]) {
+      collapsedFiles = { ...collapsedFiles, [filePath]: false };
+    }
+    jumpToElement(fileCardId(filePath));
   }
 
   function diagnosticToneClasses(sev: DiagnosticAnnotation['severity']): string {
@@ -364,6 +391,12 @@
   );
 
   const viewedCount = $derived(files.filter((f) => viewedFiles[f.path]).length);
+
+  const filteredTreeFiles = $derived.by(() => {
+    const q = fileTreeFilter.trim().toLowerCase();
+    if (!q) return files;
+    return files.filter((f) => f.path.toLowerCase().includes(q));
+  });
 
   function jumpToElement(id: string) {
     if (typeof document === 'undefined') return;
@@ -563,9 +596,22 @@
     </div>
   </section>
 
-  <!-- Files Changed Summary Bar + Unified / Split Diff Switcher -->
+  <!-- Files Changed Summary Bar + File Tree Toggle + Unified / Split Diff Switcher -->
   <div class="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs">
     <div class="flex flex-wrap items-center gap-2 text-gh-muted">
+      {#if files.length > 0}
+        <button
+          type="button"
+          data-testid="diff-file-tree-toggle"
+          aria-expanded={showFileTree}
+          onclick={() => (showFileTree = !showFileTree)}
+          class="gh-btn px-2 py-1 text-[11px] {showFileTree ? 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent' : ''}"
+          title={showFileTree ? 'Hide changed files tree' : 'Show changed files tree'}
+        >
+          <Icons name="folder" size={13} />
+          <span>Files ({files.length})</span>
+        </button>
+      {/if}
       <Icons name="file-diff" size={15} />
       <span>
         Showing <strong class="font-semibold text-gh-fg">{files.length} changed {files.length === 1 ? 'file' : 'files'}</strong>
@@ -619,12 +665,114 @@
     </div>
   </div>
 
-  <!-- Per-file GitHub Unified / Split Line Diffs -->
+  <!-- Per-file GitHub Unified / Split Line Diffs + Toggleable Changed Files Tree Sidebar -->
   {#if files.length === 0}
     <div class="gh-box border-dashed p-8 text-center text-sm text-gh-muted">
       No file diff hunks available for this revision.
     </div>
   {:else}
+    <div class={showFileTree ? 'diff-tree-layout' : 'space-y-4'}>
+      {#if showFileTree}
+        <aside class="diff-tree-sidebar" data-testid="diff-file-tree" aria-label="Changed files tree">
+          <div class="gh-box overflow-hidden">
+            <div class="gh-box-header space-y-2 px-3 py-2.5 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <span class="flex items-center gap-1.5 font-semibold text-gh-fg">
+                  <Icons name="file-diff" size={13} class="text-gh-muted" />
+                  <span>Files ({files.length})</span>
+                </span>
+                <span class="font-mono text-[10px] text-gh-muted">
+                  {viewedCount} / {files.length} viewed
+                </span>
+              </div>
+
+              <!-- Viewed Progress Bar -->
+              <div class="gh-progress" title="{viewedCount} of {files.length} files marked viewed">
+                <div
+                  class="gh-progress-bar"
+                  style="width: {files.length > 0 ? Math.round((viewedCount / files.length) * 100) : 0}%"
+                ></div>
+              </div>
+
+              {#if files.length > 3}
+                <div class="relative">
+                  <Icons name="filter" size={11} class="pointer-events-none absolute left-2 top-2 text-gh-muted" />
+                  <input
+                    type="search"
+                    bind:value={fileTreeFilter}
+                    placeholder="Filter changed files…"
+                    class="gh-input w-full py-0.5 pl-6 text-[11px]"
+                  />
+                </div>
+              {/if}
+            </div>
+
+            <div class="diff-tree-list divide-y divide-gh-border-muted">
+              {#if filteredTreeFiles.length === 0}
+                <div class="p-3 text-center text-[11px] text-gh-muted">No files match "{fileTreeFilter}".</div>
+              {:else}
+                {#each filteredTreeFiles as f (f.path)}
+                  {@const badge = fileChangeBadge(f.change_type)}
+                  {@const parts = splitFilePath(f.path)}
+                  {@const fDiagCount = diagnosticsCountForFile(f.path)}
+                  {@const fHasError = hasErrorDiagnosticForFile(f.path)}
+                  {@const fViewed = Boolean(viewedFiles[f.path])}
+                  {@const isSelected = activeTreePath === f.path}
+                  <button
+                    type="button"
+                    data-testid="diff-tree-item-{f.path}"
+                    onclick={() => selectAndJumpToFile(f.path)}
+                    title={f.path}
+                    class="flex w-full items-start gap-2 border-l-2 px-2.5 py-2 text-left text-xs transition-colors {isSelected
+                      ? 'border-l-gh-accent-emphasis bg-gh-accent-subtle/60'
+                      : 'border-l-transparent hover:bg-gh-subtle'}"
+                  >
+                    <span
+                      class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border font-mono text-[9px] font-bold uppercase {badge.cls}"
+                    >
+                      {badge.letter}
+                    </span>
+
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center justify-between gap-1">
+                        <span class="truncate font-mono text-[11px] font-semibold {fViewed ? 'text-gh-muted line-through' : 'text-gh-fg'}">
+                          {parts.base}
+                        </span>
+                        <span class="flex shrink-0 items-center gap-1">
+                          {#if fDiagCount > 0}
+                            <span
+                              title="{fDiagCount} SARIF diagnostic(s)"
+                              class="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold {fHasError
+                                ? 'bg-gh-danger-emphasis text-gh-on-emphasis'
+                                : 'bg-gh-attention-emphasis text-gh-on-emphasis'}"
+                            >
+                              {fDiagCount}
+                            </span>
+                          {/if}
+                          {#if fViewed}
+                            <span title="Viewed" class="text-gh-success">
+                              <Icons name="check" size={12} />
+                            </span>
+                          {/if}
+                        </span>
+                      </div>
+                      {#if parts.dir}
+                        <div class="truncate font-mono text-[10px] text-gh-muted">{parts.dir}</div>
+                      {/if}
+                      <div class="mt-0.5 flex items-center gap-1.5 font-mono text-[10px]">
+                        <span class="text-gh-success">+{f.additions}</span>
+                        <span class="text-gh-danger">-{f.deletions}</span>
+                      </div>
+                    </div>
+                  </button>
+                {/each}
+              {/if}
+            </div>
+          </div>
+        </aside>
+      {/if}
+
+      <div class="min-w-0 space-y-4">
     {#each files as file (file.path)}
       {@const mergedAttrs = [
         ...(file.line_attributions ?? []),
@@ -638,7 +786,7 @@
       {@const blocks = diffstatBlocks(file.additions, file.deletions)}
       {@const fileDiagCount = diagnosticsCountForFile(file.path)}
 
-      <section class="gh-box overflow-hidden" data-testid="diff-file-card">
+      <section id={fileCardId(file.path)} class="gh-box scroll-mt-20 overflow-hidden" data-testid="diff-file-card">
         <header class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 {isCollapsed ? 'border-b-0 rounded-b-[5px]' : ''}">
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <button
@@ -752,7 +900,8 @@
             <div class="px-4 py-3 text-xs text-gh-muted">Binary file or empty unified diff.</div>
           {:else if viewMode === 'unified'}
             <!-- UNIFIED DIFF TABLE -->
-            <div class="overflow-x-auto bg-gh-canvas font-mono text-[12px] leading-5">
+            <div class="diff-viewport bg-gh-canvas">
+              <div class="overflow-x-auto font-mono text-[12px] leading-5">
               <table class="w-full border-collapse">
                 <tbody>
                   {#each hunks as hunk, hIdx (`${file.path}-h-${hIdx}`)}
@@ -850,8 +999,8 @@
                       <!-- SARIF Inline Diagnostic Callouts -->
                       {#if matchedDiags.length > 0}
                         <tr>
-                          <td colspan="5" class="border-y border-gh-border-muted bg-gh-subtle/60 px-5 py-2 font-sans">
-                            <div class="space-y-1.5">
+                          <td colspan="5" class="border-y border-gh-border-muted bg-gh-subtle/60 p-0 font-sans">
+                            <div class="diff-inline-slot space-y-1.5 px-4 py-2">
                               {#each matchedDiags as diag, dIdx (`${file.path}-d-${lIdx}-${dIdx}`)}
                                 <div
                                   data-testid="sarif-diff-annotation"
@@ -880,8 +1029,8 @@
 
                       {#if matchedComments.length > 0}
                         <tr>
-                          <td colspan="5" class="border-y border-gh-border bg-gh-subtle px-5 py-3 font-sans">
-                            <div class="space-y-2.5">
+                          <td colspan="5" class="border-y border-gh-border bg-gh-subtle p-0 font-sans">
+                            <div class="diff-inline-slot space-y-2.5 px-4 py-3">
                               {#each matchedComments as c (c.id)}
                                 {@render commentThreadCard(c, true)}
                               {/each}
@@ -892,7 +1041,8 @@
 
                       {#if activeComposerKey === composerKey}
                         <tr>
-                          <td colspan="5" class="border-y border-gh-accent-border bg-gh-subtle px-5 py-3 font-sans">
+                          <td colspan="5" class="border-y border-gh-accent-border bg-gh-subtle p-0 font-sans">
+                            <div class="diff-inline-slot px-4 py-3">
                             <form onsubmit={submitLineComment} class="gh-box overflow-hidden" data-testid="comment-form">
                               <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
                                 <span class="font-semibold text-gh-fg">
@@ -965,6 +1115,7 @@
                                 </div>
                               </div>
                             </form>
+                            </div>
                           </td>
                         </tr>
                       {/if}
@@ -972,10 +1123,12 @@
                   {/each}
                 </tbody>
               </table>
+              </div>
             </div>
           {:else}
             <!-- SIDE-BY-SIDE SPLIT DIFF TABLE -->
-            <div class="overflow-x-auto bg-gh-canvas font-mono text-[12px] leading-5" data-testid="split-diff-table">
+            <div class="diff-viewport bg-gh-canvas" data-testid="split-diff-table">
+              <div class="overflow-x-auto font-mono text-[12px] leading-5">
               <table class="w-full table-fixed border-collapse">
                 <colgroup>
                   <col class="w-7" />
@@ -1063,8 +1216,8 @@
 
                       {#if rowDiags.length > 0}
                         <tr>
-                          <td colspan="6" class="border-y border-gh-border-muted bg-gh-subtle/60 px-4 py-2 font-sans">
-                            <div class="space-y-1.5">
+                          <td colspan="6" class="border-y border-gh-border-muted bg-gh-subtle/60 p-0 font-sans">
+                            <div class="diff-inline-slot space-y-1.5 px-4 py-2">
                               {#each rowDiags as diag, dIdx (`${file.path}-sd-${rIdx}-${dIdx}`)}
                                 <div class="flex items-start gap-2 rounded-md border px-3 py-1.5 text-xs {diagnosticToneClasses(diag.severity)}">
                                   <Icons name={diag.severity === 'error' ? 'x-circle' : 'alert'} size={14} class="mt-0.5 shrink-0" />
@@ -1082,8 +1235,8 @@
 
                       {#if rowComments.length > 0}
                         <tr>
-                          <td colspan="6" class="border-y border-gh-border bg-gh-subtle px-4 py-3 font-sans">
-                            <div class="space-y-2.5">
+                          <td colspan="6" class="border-y border-gh-border bg-gh-subtle p-0 font-sans">
+                            <div class="diff-inline-slot space-y-2.5 px-4 py-3">
                               {#each rowComments as c (c.id)}
                                 {@render commentThreadCard(c, true)}
                               {/each}
@@ -1094,7 +1247,8 @@
 
                       {#if (leftKey && activeComposerKey === leftKey) || (rightKey && activeComposerKey === rightKey)}
                         <tr>
-                          <td colspan="6" class="border-y border-gh-accent-border bg-gh-subtle px-4 py-3 font-sans">
+                          <td colspan="6" class="border-y border-gh-accent-border bg-gh-subtle p-0 font-sans">
+                            <div class="diff-inline-slot px-4 py-3">
                             <form onsubmit={submitLineComment} class="gh-box overflow-hidden" data-testid="comment-form">
                               <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
                                 <span class="font-semibold text-gh-fg">
@@ -1147,6 +1301,7 @@
                                 </div>
                               </div>
                             </form>
+                            </div>
                           </td>
                         </tr>
                       {/if}
@@ -1154,10 +1309,50 @@
                   {/each}
                 </tbody>
               </table>
+              </div>
             </div>
           {/if}
         {/if}
       </section>
     {/each}
+      </div>
+    </div>
   {/if}
 </div>
+
+<style>
+  .diff-tree-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  @media (min-width: 1280px) {
+    .diff-tree-layout {
+      grid-template-columns: 248px minmax(0, 1fr);
+    }
+
+    .diff-tree-sidebar {
+      position: sticky;
+      top: 72px;
+    }
+  }
+
+  .diff-tree-list {
+    max-height: 68vh;
+    overflow-y: auto;
+  }
+
+  .diff-viewport {
+    container-type: inline-size;
+  }
+
+  .diff-inline-slot {
+    position: sticky;
+    left: 0;
+    width: 100cqi;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+</style>

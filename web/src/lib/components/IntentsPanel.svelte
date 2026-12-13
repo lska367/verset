@@ -18,6 +18,7 @@
   } from '../format';
   import { renderMarkdownSafe } from '../markdown';
   import Icons from './Icons.svelte';
+  import BestOfNCompareModal from './BestOfNCompareModal.svelte';
 
   interface PlanStepDraft {
     order: number;
@@ -56,11 +57,13 @@
   }: Props = $props();
 
   let statusFilter = $state<IntentStatus | ''>('');
+  let searchQuery = $state('');
   let localSelectedIntentId = $state('');
 
   // Linked ChangeStacks fetched from GET /intents/{intent_id}
   let linkedStacks = $state<ChangeStack[]>([]);
   let loadingLinkedStacks = $state(false);
+  let compareModalOpen = $state(false);
 
   // New Intent form
   let showCreateForm = $state(false);
@@ -93,9 +96,27 @@
     }
   });
 
-  const filteredIntents = $derived(
-    statusFilter ? intents.filter((i) => i.status === statusFilter) : intents
-  );
+  const filteredIntents = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return intents.filter((item) => {
+      if (statusFilter && item.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        (item.spec_markdown || '').toLowerCase().includes(q) ||
+        `#${item.sequence_no}`.includes(q) ||
+        (item.origin_kind || '').toLowerCase().includes(q)
+      );
+    });
+  });
+
+  const statusCounts = $derived({
+    all: intents.length,
+    plan_pending: intents.filter((i) => i.status === 'plan_pending').length,
+    plan_approved: intents.filter((i) => i.status === 'plan_approved').length,
+    in_progress: intents.filter((i) => i.status === 'in_progress').length,
+    completed: intents.filter((i) => i.status === 'completed').length
+  });
 
   const activeIntent = $derived<Intent | null>(
     filteredIntents.find((i) => i.id === localSelectedIntentId) ?? filteredIntents[0] ?? null
@@ -121,6 +142,22 @@
     }
   });
 
+  async function reloadLinkedStacks(o = owner, r = repo, id = activeIntent?.id) {
+    if (!o || !r || !id) {
+      linkedStacks = [];
+      return;
+    }
+    loadingLinkedStacks = true;
+    try {
+      const res = await api.getIntent(o, r, id);
+      linkedStacks = Array.isArray(res.stacks) ? res.stacks : [];
+    } catch {
+      linkedStacks = [];
+    } finally {
+      loadingLinkedStacks = false;
+    }
+  }
+
   // Load linked ChangeStacks via GET /intents/{intent_id}
   $effect(() => {
     const o = owner;
@@ -128,6 +165,7 @@
     const intent = activeIntent;
     if (!o || !r || !intent) {
       linkedStacks = [];
+      compareModalOpen = false;
       return;
     }
     let cancelled = false;
@@ -316,7 +354,7 @@
             aria-label="Filter intents by status"
             class="gh-input py-0.5 text-[11px]"
           >
-            <option value="">All</option>
+            <option value="">All ({intents.length})</option>
             <option value="draft">draft</option>
             <option value="plan_pending">plan_pending</option>
             <option value="plan_approved">plan_approved</option>
@@ -333,6 +371,41 @@
             <Icons name={showCreateForm ? 'x' : 'plus'} size={13} />
             <span>{showCreateForm ? 'Close' : 'New'}</span>
           </button>
+        </div>
+      </div>
+
+      <!-- GitHub-Issues-Style Search & Status Filter Pills -->
+      <div class="space-y-2 border-b border-gh-border-muted bg-gh-subtle/60 p-2.5">
+        <div class="relative">
+          <Icons name="search" size={13} class="pointer-events-none absolute left-2.5 top-2 text-gh-muted" />
+          <input
+            type="search"
+            bind:value={searchQuery}
+            data-testid="intent-search-input"
+            placeholder="Filter intents by title or spec…"
+            class="gh-input w-full py-1 pl-7 text-xs"
+          />
+        </div>
+        <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Quick status filters">
+          {#each [
+            { value: '' as IntentStatus | '', label: 'All', count: statusCounts.all },
+            { value: 'plan_pending' as IntentStatus | '', label: 'PLAN_PENDING', count: statusCounts.plan_pending },
+            { value: 'plan_approved' as IntentStatus | '', label: 'APPROVED', count: statusCounts.plan_approved },
+            { value: 'in_progress' as IntentStatus | '', label: 'IN_PROGRESS', count: statusCounts.in_progress },
+            { value: 'completed' as IntentStatus | '', label: 'COMPLETED', count: statusCounts.completed }
+          ] as pill (pill.label)}
+            <button
+              type="button"
+              data-testid="intent-pill-{pill.value || 'all'}"
+              onclick={() => (statusFilter = pill.value)}
+              class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors {statusFilter === pill.value
+                ? 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent'
+                : 'border-gh-border bg-gh-canvas text-gh-muted hover:text-gh-fg'}"
+            >
+              <span>{pill.label}</span>
+              <span class="opacity-75">{pill.count}</span>
+            </button>
+          {/each}
         </div>
       </div>
 
@@ -606,15 +679,28 @@
 
       <!-- Linked ChangeStacks Card (Best-of-N Candidates & Direct Navigation) -->
       <section class="gh-box overflow-hidden" data-testid="intent-linked-stacks">
-        <div class="gh-box-header flex items-center justify-between gap-2 px-4 py-2 text-xs">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs">
           <div class="flex items-center gap-2 font-semibold text-gh-fg">
             <Icons name="git-pull-request" size={14} class="text-gh-success" />
             <span>Linked ChangeStacks</span>
             <span class="gh-counter">{linkedStacks.length}</span>
           </div>
-          {#if loadingLinkedStacks}
-            <span class="font-mono text-[11px] text-gh-muted">Loading…</span>
-          {/if}
+          <div class="flex items-center gap-2">
+            {#if loadingLinkedStacks}
+              <span class="font-mono text-[11px] text-gh-muted">Loading…</span>
+            {/if}
+            {#if linkedStacks.length >= 2}
+              <button
+                type="button"
+                data-testid="intent-compare-best-of-n-btn"
+                onclick={() => (compareModalOpen = true)}
+                class="gh-btn-accent py-0.5 text-[11px]"
+              >
+                <Icons name="compare" size={12} />
+                <span>Compare Best-of-N ({linkedStacks.length})</span>
+              </button>
+            {/if}
+          </div>
         </div>
         {#if linkedStacks.length === 0}
           <div class="px-4 py-3 text-xs text-gh-muted">
@@ -657,6 +743,25 @@
           </div>
         {/if}
       </section>
+
+      {#if linkedStacks.length >= 2}
+        <BestOfNCompareModal
+          open={compareModalOpen}
+          {owner}
+          {repo}
+          intentId={activeIntent.id}
+          onClose={() => (compareModalOpen = false)}
+          onSelectWinner={async () => {
+            await Promise.all([reloadLinkedStacks(owner, repo, activeIntent.id), onRefreshIntents()]);
+            compareModalOpen = false;
+          }}
+          onJumpToStack={(sid) => {
+            compareModalOpen = false;
+            onJumpToStack?.(sid);
+          }}
+          {onNotify}
+        />
+      {/if}
 
       <!-- Specification Box (Safe Markdown Rendering) -->
       <section class="gh-box overflow-hidden">

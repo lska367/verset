@@ -15,11 +15,20 @@
     VerificationBundle
   } from '../types';
   import * as api from '../api';
-  import { formatUTC, shortID, solidStatePillClasses, statusBadgeClasses } from '../format';
+  import { parseUnifiedFileDiff } from '../diff';
+  import {
+    extractLineAttributionsFromRuns,
+    formatUTC,
+    shortID,
+    solidStatePillClasses,
+    statusBadgeClasses
+  } from '../format';
   import { renderMarkdownSafe } from '../markdown';
+  import { repoTabPath } from '../router';
   import Icons from './Icons.svelte';
   import DiffViewer from './DiffViewer.svelte';
   import EvidencePanel from './EvidencePanel.svelte';
+  import BestOfNCompareModal from './BestOfNCompareModal.svelte';
 
   type SubView = 'all' | 'conversation' | 'files';
 
@@ -34,6 +43,7 @@
     onSelectStack: (stackId: string) => void;
     onSelectChange: (jjChangeId: string) => void;
     onRefreshStacks: () => Promise<void>;
+    onNavigate?: (path: string) => void;
     onNotify: (kind: 'success' | 'error', message: string) => void;
   }
 
@@ -48,6 +58,7 @@
     onSelectStack,
     onSelectChange,
     onRefreshStacks,
+    onNavigate,
     onNotify
   }: Props = $props();
 
@@ -79,6 +90,7 @@
   let lifecycleBusy = $state(false);
   let selectingWinnerId = $state<string | null>(null);
   let rankDraft = $state<number>(1);
+  let compareOpen = $state(false);
 
   const filteredStacks = $derived(
     statusFilter ? stacks.filter((s) => s.status === statusFilter) : stacks
@@ -114,6 +126,8 @@
       });
   });
 
+  const winnerCandidate = $derived(peerCandidates.find((c) => c.is_selected) ?? null);
+
   // Aggregate SARIF diagnostics from latest verification bundle(s) for inline DiffViewer annotations
   const activeDiagnostics = $derived.by<DiagnosticAnnotation[]>(() => {
     const out: DiagnosticAnnotation[] = [];
@@ -126,11 +140,124 @@
     return out;
   });
 
+  // Compute exact AI vs. Mixed vs. Human attribution summary from diffData + agentRuns Agent Trace
+  const attributionSummary = $derived.by(() => {
+    const files = diffData?.files ?? [];
+    let aiLines = 0;
+    let mixedLines = 0;
+    let humanLines = 0;
+    let attributedAdded = 0;
+    const models = new Set<string>();
+
+    // Optional fallback: if diffData carries a raw `agent_trace` structure dynamically
+    const rawDiffAny = diffData as unknown as {
+      agent_trace?: {
+        files?: Array<{
+          path?: string;
+          conversations?: Array<{
+            contributor?: { type?: string; model_id?: string };
+            ranges?: Array<{ start_line?: number; end_line?: number }>;
+          }>;
+        }>;
+      };
+    } | null;
+
+    const traceRuns: AgentRun[] = [...agentRuns];
+    if (rawDiffAny?.agent_trace && Array.isArray(rawDiffAny.agent_trace.files)) {
+      traceRuns.push({
+        id: 'diff-trace',
+        repo_id: '',
+        operator_id: '',
+        agent_identity_id: '',
+        gen_ai_provider: '',
+        gen_ai_request_model: '',
+        status: 'completed',
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cost_usd: 0,
+        duration_ms: 0,
+        trajectory_format: '',
+        trajectory_size_bytes: 0,
+        agent_trace_json: JSON.stringify(rawDiffAny.agent_trace),
+        summary_text: '',
+        started_at: '',
+        created_at: ''
+      });
+    }
+
+    for (const file of files) {
+      const mergedAttrs = [
+        ...(file.line_attributions ?? []),
+        ...extractLineAttributionsFromRuns(traceRuns, file.path)
+      ];
+      for (const a of mergedAttrs) {
+        if (a.model_id) {
+          models.add(a.model_id.split('/').pop() || a.model_id);
+        }
+      }
+      const hunks = parseUnifiedFileDiff(file.path, file.unified_diff, file.language, mergedAttrs);
+      let fileAdded = 0;
+      for (const hk of hunks) {
+        for (const ln of hk.lines) {
+          if (ln.kind !== 'add') continue;
+          fileAdded += 1;
+          if (ln.attribution) {
+            attributedAdded += 1;
+            if (ln.attribution.contributor_type === 'ai') {
+              aiLines += 1;
+            } else if (ln.attribution.contributor_type === 'mixed') {
+              mixedLines += 1;
+            } else {
+              humanLines += 1;
+            }
+          } else {
+            humanLines += 1;
+          }
+        }
+      }
+      // If unified diff had no parsed added lines but range attributions exist, sum attributed ranges
+      if (fileAdded === 0 && mergedAttrs.length > 0) {
+        for (const a of mergedAttrs) {
+          const span = Math.max(1, a.end_line - a.start_line + 1);
+          attributedAdded += span;
+          if (a.contributor_type === 'ai') aiLines += span;
+          else if (a.contributor_type === 'mixed') mixedLines += span;
+          else humanLines += span;
+        }
+      }
+    }
+
+    for (const run of agentRuns) {
+      if (run.gen_ai_request_model) {
+        models.add(run.gen_ai_request_model.split('/').pop() || run.gen_ai_request_model);
+      }
+    }
+
+    const total = aiLines + mixedLines + humanLines;
+    const aiPct = total > 0 ? Math.round((aiLines / total) * 100) : 0;
+    const mixedPct = total > 0 ? Math.round((mixedLines / total) * 100) : 0;
+    const humanPct = total > 0 ? Math.max(0, 100 - aiPct - mixedPct) : 0;
+
+    return {
+      total,
+      aiLines,
+      mixedLines,
+      humanLines,
+      aiPct,
+      mixedPct,
+      humanPct,
+      hasTrace: attributedAdded > 0 || models.size > 0,
+      models: Array.from(models)
+    };
+  });
+
   $effect(() => {
     const ch = activeChange;
     const o = owner;
     const r = repo;
     const _sig = refreshSignal;
+    void _sig;
     if (!o || !r || !ch) {
       diffData = null;
       comments = [];
@@ -393,6 +520,24 @@
     );
   }
 
+  function spineNodeTone(ch: Change): string {
+    if (ch.review_state === 'merged') return 'node-done';
+    if (
+      ch.conflict_state !== 'clean' ||
+      ch.review_state === 'changes_requested' ||
+      ch.latest_verification_status === 'failed'
+    ) {
+      return 'node-danger';
+    }
+    if (ch.tainted_origin || ch.latest_verification_status === 'flaky') {
+      return 'node-attention';
+    }
+    if (ch.review_state === 'approved' && ch.latest_verification_status === 'passed') {
+      return 'node-success';
+    }
+    return 'node-accent';
+  }
+
   const allConflictsClean = $derived(orderedChanges.length > 0 && orderedChanges.every((c) => c.conflict_state === 'clean'));
   const allApproved = $derived(
     orderedChanges.length > 0 && orderedChanges.every((c) => c.review_state === 'approved' || c.review_state === 'merged')
@@ -403,7 +548,7 @@
 </script>
 
 <div class="grid grid-cols-1 gap-5 lg:grid-cols-12" data-testid="stacks-workbench">
-  <!-- Left Rail: GitHub PR Box List + Ordered jj Stack Chain -->
+  <!-- Left Rail: GitHub PR Box List + Visual jj Stack Graph / DAG Rail -->
   <aside class="space-y-4 lg:col-span-4 xl:col-span-3">
     <!-- Change Stacks List Box -->
     <section class="gh-box overflow-hidden">
@@ -493,60 +638,106 @@
       </div>
     </section>
 
-    <!-- Ordered Changes Stack Rail (jj Commit Graph) -->
+    <!-- Visual Stack Graph / DAG Spine Rail (jj Commit Graph) -->
     {#if selectedStack}
-      <section class="gh-box overflow-hidden">
+      <section class="gh-box overflow-hidden" data-testid="stack-dag-rail">
         <div class="gh-box-header flex items-center justify-between gap-2 px-3 py-2.5">
           <div class="flex items-center gap-1.5 text-xs font-semibold text-gh-fg">
-            <Icons name="git-commit" size={14} class="text-gh-muted" />
-            <span>Stack Changes</span>
+            <Icons name="git-branch" size={14} class="text-gh-accent" />
+            <span>Stack Graph</span>
             <span class="gh-counter">{orderedChanges.length}</span>
           </div>
-          <span class="font-mono text-[11px] text-gh-muted">base:{shortID(selectedStack.base_commit_sha, 7)}</span>
+          <span class="font-mono text-[11px] text-gh-muted">jj spine</span>
         </div>
 
-        <div class="divide-y divide-gh-border-muted" data-testid="change-list">
+        <div class="p-2.5" data-testid="change-list">
           {#if orderedChanges.length === 0}
-            <p class="p-4 text-xs text-gh-muted">No changes found in stack.</p>
+            <p class="p-2 text-xs text-gh-muted">No changes found in stack.</p>
           {:else}
-            {#each orderedChanges as ch (ch.id)}
-              {@const isCurrent = activeChange?.jj_change_id === ch.jj_change_id}
-              <button
-                type="button"
-                data-testid="change-item-{ch.jj_change_id}"
-                onclick={() => onSelectChange(ch.jj_change_id)}
-                class="block w-full border-l-2 px-3 py-2.5 text-left transition-colors {isCurrent
-                  ? 'border-l-gh-accent-emphasis bg-gh-accent-subtle/60'
-                  : 'border-l-transparent bg-gh-canvas hover:bg-gh-subtle'}"
-              >
-                <div class="flex items-center justify-between gap-1.5">
-                  <span class="truncate font-mono text-[11px] font-semibold text-gh-accent">
-                    #{ch.position} · {shortID(ch.jj_change_id, 14)}
+            <!-- Trunk Base Anchor Node -->
+            <div class="dag-row dag-trunk-row">
+              <div class="dag-track" aria-hidden="true">
+                <span class="dag-dot node-trunk"></span>
+                <span class="dag-line"></span>
+              </div>
+              <div class="flex min-w-0 flex-1 items-center justify-between gap-1.5 pb-2.5">
+                <div class="flex min-w-0 items-center gap-1.5 text-[11px]">
+                  <span class="rounded border border-gh-border bg-gh-subtle px-1.5 py-0.5 font-mono font-semibold text-gh-fg">
+                    {selectedStack.target_branch}
                   </span>
-                  <span class="gh-label border uppercase {statusBadgeClasses(ch.conflict_state)}">
-                    {ch.conflict_state}
-                  </span>
+                  <span class="text-gh-muted">trunk base</span>
                 </div>
-                <div class="mt-1 truncate text-xs font-medium text-gh-fg">{ch.title}</div>
-                <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                  <span class="gh-label border uppercase {statusBadgeClasses(ch.review_state)}">
-                    rev:{ch.review_state}
-                  </span>
-                  <span class="gh-label border uppercase {statusBadgeClasses(ch.latest_verification_status)}">
-                    verify:{ch.latest_verification_status}
-                  </span>
-                  {#if ch.tainted_origin}
-                    <span class="gh-label border border-gh-attention-border bg-gh-attention-subtle text-gh-attention">
-                      TAINTED
-                    </span>
+                <code class="font-mono text-[10px] text-gh-muted">
+                  {shortID(selectedStack.base_commit_sha, 7)}
+                </code>
+              </div>
+            </div>
+
+            <!-- Connected Change Nodes (#1 -> #2 -> ... -> HEAD) -->
+            {#each orderedChanges as ch, idx (ch.id)}
+              {@const isCurrent = activeChange?.jj_change_id === ch.jj_change_id}
+              {@const isHead = idx === orderedChanges.length - 1}
+              {@const nodeTone = spineNodeTone(ch)}
+              <div class="dag-row">
+                <div class="dag-track" aria-hidden="true">
+                  <span class="dag-line-top"></span>
+                  <span class="dag-dot {nodeTone} {isCurrent ? 'dag-dot-active' : ''}"></span>
+                  {#if !isHead}
+                    <span class="dag-line"></span>
                   {/if}
                 </div>
-                <div class="mt-1.5 flex items-center gap-2 font-mono text-[11px]">
-                  <span class="text-gh-success">+{ch.additions}</span>
-                  <span class="text-gh-danger">-{ch.deletions}</span>
-                  <span class="text-gh-muted">{ch.files_changed} file{ch.files_changed === 1 ? '' : 's'}</span>
-                </div>
-              </button>
+
+                <button
+                  type="button"
+                  data-testid="change-item-{ch.jj_change_id}"
+                  onclick={() => onSelectChange(ch.jj_change_id)}
+                  class="mb-2 block min-w-0 flex-1 rounded-md border px-2.5 py-2 text-left transition-colors {isCurrent
+                    ? 'border-gh-accent-border bg-gh-accent-subtle/65'
+                    : 'border-gh-border-muted bg-gh-canvas hover:border-gh-border hover:bg-gh-subtle'}"
+                >
+                  <div class="flex items-center justify-between gap-1">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span class="truncate font-mono text-[11px] font-semibold text-gh-accent">
+                        #{ch.position} · {shortID(ch.jj_change_id, 10)}
+                      </span>
+                      {#if isHead}
+                        <span class="rounded bg-gh-done-subtle px-1 py-0 font-mono text-[9px] font-bold uppercase text-gh-done">
+                          HEAD
+                        </span>
+                      {/if}
+                    </div>
+                    <span class="gh-label border uppercase {statusBadgeClasses(ch.tainted_origin ? 'tainted' : 'clean')}">
+                      {ch.tainted_origin ? 'TAINTED' : 'CLEAN'}
+                    </span>
+                  </div>
+
+                  <div class="mt-1 truncate text-xs font-semibold text-gh-fg" title={ch.title}>{ch.title}</div>
+
+                  <div class="mt-1.5 flex flex-wrap items-center gap-1 text-[10px]">
+                    <span class="gh-label border uppercase {statusBadgeClasses(ch.review_state)}">
+                      REV:{ch.review_state}
+                    </span>
+                    <span class="gh-label border uppercase {statusBadgeClasses(ch.latest_verification_status)}">
+                      VERIFY:{ch.latest_verification_status}
+                    </span>
+                    {#if ch.conflict_state !== 'clean'}
+                      <span class="gh-label border uppercase {statusBadgeClasses(ch.conflict_state)}">
+                        {ch.conflict_state}
+                      </span>
+                    {/if}
+                  </div>
+
+                  <div class="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px]">
+                    <span class="flex items-center gap-1.5">
+                      <span class="font-semibold text-gh-success">+{ch.additions}</span>
+                      <span class="font-semibold text-gh-danger">-{ch.deletions}</span>
+                    </span>
+                    <span class="text-[10px] text-gh-muted">
+                      {ch.files_changed} file{ch.files_changed === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                </button>
+              </div>
             {/each}
           {/if}
         </div>
@@ -561,29 +752,47 @@
         Select a ChangeStack and Change on the left to inspect its syntax-highlighted unified/split diff, Agent Trace line attributions, VerificationBundle checks, and submit HITL review decisions.
       </div>
     {:else}
-      <!-- Best-of-N Candidate Selector & Ranking Banner -->
-      {#if peerCandidates.length > 1}
+      <!-- Best-of-N Candidate Bar + Side-by-Side Comparison Trigger -->
+      {#if peerCandidates.length > 1 && selectedStack.intent_id}
         <section
           data-testid="best-of-n-banner"
           class="gh-box overflow-hidden border-gh-done-border"
         >
-          <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 bg-gh-done-subtle/70 px-4 py-2 text-xs">
-            <div class="flex items-center gap-2 font-semibold text-gh-done">
+          <div class="gh-box-header flex flex-wrap items-center justify-between gap-2.5 bg-gh-done-subtle/75 px-4 py-2.5 text-xs">
+            <div class="flex flex-wrap items-center gap-2 font-semibold text-gh-done">
               <Icons name="award" size={15} />
-              <span>Best-of-N Candidates for Intent {shortID(selectedStack.intent_id, 10)}</span>
+              <span>Best-of-N Candidates</span>
               <span class="gh-counter">{peerCandidates.length}</span>
+              {#if winnerCandidate}
+                <span class="gh-pill gh-pill-done">
+                  <Icons name="sparkles" size={10} />
+                  <span>Winner #{winnerCandidate.rank ?? 1} · #{winnerCandidate.sequence_no}</span>
+                </span>
+              {/if}
             </div>
-            <div class="flex items-center gap-2">
-              <label for="best-of-n-rank" class="text-[11px] text-gh-muted">Rank</label>
-              <input
-                id="best-of-n-rank"
-                type="number"
-                min="1"
-                bind:value={rankDraft}
-                class="gh-input w-14 py-0.5 font-mono text-[11px]"
-              />
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="compare-best-of-n-btn"
+                onclick={() => (compareOpen = true)}
+                class="gh-btn-accent py-1 text-[11px]"
+              >
+                <Icons name="compare" size={13} />
+                <span>Compare {peerCandidates.length} Candidates Side-by-Side</span>
+              </button>
+              <div class="flex items-center gap-1.5">
+                <label for="best-of-n-rank" class="text-[11px] text-gh-muted">Rank</label>
+                <input
+                  id="best-of-n-rank"
+                  type="number"
+                  min="1"
+                  bind:value={rankDraft}
+                  class="gh-input w-14 py-0.5 font-mono text-[11px]"
+                />
+              </div>
             </div>
           </div>
+
           <div class="divide-y divide-gh-border-muted">
             {#each peerCandidates as cand (cand.id)}
               <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs {cand.id === selectedStack.id ? 'bg-gh-accent-subtle/40' : ''}">
@@ -598,10 +807,9 @@
                   <span class="gh-label border uppercase {statusBadgeClasses(cand.status)}">{cand.status}</span>
                   {#if cand.is_selected}
                     <span class="gh-label border border-gh-done-border bg-gh-done-subtle text-gh-done">
-                      <Icons name="award" size={10} /> Selected Winner
+                      <Icons name="award" size={10} /> Winner #{cand.rank ?? 1}
                     </span>
-                  {/if}
-                  {#if cand.rank}
+                  {:else if cand.rank}
                     <span class="font-mono text-[11px] text-gh-muted">rank #{cand.rank}</span>
                   {/if}
                 </div>
@@ -618,6 +826,24 @@
             {/each}
           </div>
         </section>
+
+        <BestOfNCompareModal
+          open={compareOpen}
+          {owner}
+          {repo}
+          intentId={selectedStack.intent_id}
+          onClose={() => (compareOpen = false)}
+          onSelectWinner={async (sid) => {
+            await onRefreshStacks();
+            onSelectStack(sid);
+            compareOpen = false;
+          }}
+          onJumpToStack={(sid) => {
+            onSelectStack(sid);
+            compareOpen = false;
+          }}
+          {onNotify}
+        />
       {/if}
 
       <!-- GitHub PR Title Header -->
@@ -726,7 +952,17 @@
           {/if}
 
           {#if selectedStack.intent_id}
-            <span class="font-mono text-[11px] text-gh-muted">intent:{shortID(selectedStack.intent_id, 12)}</span>
+            {#if onNavigate}
+              <button
+                type="button"
+                onclick={() => onNavigate?.(repoTabPath(owner, repo, 'intents', { intentId: selectedStack!.intent_id! }))}
+                class="rounded border border-gh-border bg-gh-subtle px-1.5 py-0.5 font-mono text-[11px] text-gh-accent hover:border-gh-accent-border hover:underline"
+              >
+                intent:{shortID(selectedStack.intent_id, 12)}
+              </button>
+            {:else}
+              <span class="font-mono text-[11px] text-gh-muted">intent:{shortID(selectedStack.intent_id, 12)}</span>
+            {/if}
           {/if}
 
           <!-- Matched CODEOWNERS Badge -->
@@ -1078,6 +1314,86 @@
             Loading change diff and Agent Trace annotations…
           </div>
         {:else}
+          <!-- AI vs. Human Attribution Summary Bar (above Diff) -->
+          {#if attributionSummary.total > 0}
+            <section
+              class="gh-box p-3.5 text-xs"
+              data-testid="attribution-summary-bar"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="inline-flex items-center gap-1.5 font-semibold text-gh-fg">
+                    <Icons name="sparkles" size={14} class="text-gh-done" />
+                    <span>Authorship &amp; Agent Trace Attribution</span>
+                  </span>
+                  <span class="font-mono text-[11px] text-gh-muted">
+                    <strong class="text-gh-done">{attributionSummary.aiPct}% AI</strong>
+                    <span> · </span>
+                    <strong class="text-gh-attention">{attributionSummary.mixedPct}% Mixed</strong>
+                    <span> · </span>
+                    <strong class="text-gh-success">{attributionSummary.humanPct}% Human</strong>
+                    <span class="ml-1 opacity-75">({attributionSummary.total} added lines)</span>
+                  </span>
+                </div>
+
+                {#if attributionSummary.models.length > 0}
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    {#each attributionSummary.models as model (model)}
+                      <span class="gh-pill gh-pill-done font-mono text-[10px]">
+                        <Icons name="cpu" size={10} />
+                        <span>{model}</span>
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Segmented Authorship Bar -->
+              <div
+                class="attr-bar mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-gh-inset"
+                role="img"
+                aria-label="{attributionSummary.aiPct}% AI, {attributionSummary.mixedPct}% Mixed, {attributionSummary.humanPct}% Human"
+              >
+                {#if attributionSummary.aiPct > 0}
+                  <div
+                    class="attr-seg-ai h-full transition-all"
+                    style="width: {attributionSummary.aiPct}%"
+                    title="AI: {attributionSummary.aiLines} line(s) ({attributionSummary.aiPct}%)"
+                  ></div>
+                {/if}
+                {#if attributionSummary.mixedPct > 0}
+                  <div
+                    class="attr-seg-mixed h-full transition-all"
+                    style="width: {attributionSummary.mixedPct}%"
+                    title="Mixed: {attributionSummary.mixedLines} line(s) ({attributionSummary.mixedPct}%)"
+                  ></div>
+                {/if}
+                {#if attributionSummary.humanPct > 0}
+                  <div
+                    class="attr-seg-human h-full transition-all"
+                    style="width: {attributionSummary.humanPct}%"
+                    title="Human: {attributionSummary.humanLines} line(s) ({attributionSummary.humanPct}%)"
+                  ></div>
+                {/if}
+              </div>
+
+              <div class="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-gh-muted">
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="h-2 w-2 rounded-full bg-gh-done-emphasis"></span>
+                  <span>AI: <strong class="font-mono text-gh-fg">{attributionSummary.aiLines}</strong></span>
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="h-2 w-2 rounded-full bg-gh-attention-emphasis"></span>
+                  <span>Mixed: <strong class="font-mono text-gh-fg">{attributionSummary.mixedLines}</strong></span>
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="h-2 w-2 rounded-full bg-gh-success-emphasis"></span>
+                  <span>Human: <strong class="font-mono text-gh-fg">{attributionSummary.humanLines}</strong></span>
+                </span>
+              </div>
+            </section>
+          {/if}
+
           <DiffViewer
             jjChangeId={activeChange.jj_change_id}
             revisionId={activeRevisionId}
@@ -1095,3 +1411,90 @@
     {/if}
   </main>
 </div>
+
+<style>
+  .dag-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .dag-track {
+    position: relative;
+    display: flex;
+    width: 18px;
+    flex-shrink: 0;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .dag-line-top {
+    width: 2px;
+    height: 12px;
+    background-color: var(--border-default);
+  }
+
+  .dag-line {
+    width: 2px;
+    flex: 1;
+    min-height: 12px;
+    background-color: var(--border-default);
+  }
+
+  .dag-trunk-row .dag-dot {
+    margin-top: 5px;
+  }
+
+  .dag-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 9999px;
+    border: 2px solid var(--canvas-default);
+    flex-shrink: 0;
+    z-index: 1;
+  }
+
+  .dag-dot-active {
+    box-shadow: 0 0 0 2px var(--accent-emphasis);
+  }
+
+  .node-trunk {
+    background-color: var(--fg-muted);
+  }
+
+  .node-success {
+    background-color: var(--success-emphasis);
+  }
+
+  .node-danger {
+    background-color: var(--danger-emphasis);
+  }
+
+  .node-attention {
+    background-color: var(--attention-emphasis);
+  }
+
+  .node-done {
+    background-color: var(--done-emphasis);
+  }
+
+  .node-accent {
+    background-color: var(--accent-emphasis);
+  }
+
+  .attr-bar {
+    border: 1px solid var(--border-muted);
+  }
+
+  .attr-seg-ai {
+    background-color: var(--done-emphasis);
+  }
+
+  .attr-seg-mixed {
+    background-color: var(--attention-emphasis);
+  }
+
+  .attr-seg-human {
+    background-color: var(--success-emphasis);
+  }
+</style>

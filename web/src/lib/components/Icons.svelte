@@ -55,7 +55,30 @@
     | 'check'
     | 'edit'
     | 'eye'
-    | 'external-link';
+    | 'external-link'
+    | 'menu'
+    | 'home'
+    | 'org'
+    | 'people'
+    | 'team'
+    | 'bot'
+    | 'activity'
+    | 'compare'
+    | 'play'
+    | 'shield'
+    | 'external'
+    | 'command'
+    | 'inbox'
+    | 'bookmark'
+    | 'sparkles'
+    | 'user'
+    | 'arrow-right'
+    | 'filter'
+    | 'cpu'
+    | 'dollar'
+    | 'layers'
+    | 'zap'
+    | 'info';
 
   interface Props {
     name: IconName;
@@ -286,9 +309,85 @@
   {:else if name === 'eye'}
     <path d="M1.5 8s2.5-4.25 6.5-4.25S14.5 8 14.5 8s-2.5 4.25-6.5 4.25S1.5 8 1.5 8Z" />
     <circle cx="8" cy="8" r="1.75" />
-  {:else if name === 'external-link'}
+  {:else if name === 'external-link' || name === 'external'}
     <path d="M9.5 2.5h4v4" />
     <path d="M13.5 2.5L7.5 8.5" />
     <path d="M12 8.75v3.5a1.25 1.25 0 0 1-1.25 1.25h-7a1.25 1.25 0 0 1-1.25-1.25v-7A1.25 1.25 0 0 1 3.75 4h3.5" />
+  {:else if name === 'menu'}
+    <path d="M2.25 4h11.5" />
+    <path d="M2.25 8h11.5" />
+    <path d="M2.25 12h11.5" />
+  {:else if name === 'home'}
+    <path d="M2.25 7.25L8 2.25l5.75 5" />
+    <path d="M3.75 6.25v6.5a1 1 0 0 0 1 1h2.25V10h2v3.75h2.25a1 1 0 0 0 1-1v-6.5" />
+  {:else if name === 'org'}
+    <rect x="2.5" y="2" width="11" height="12" rx="1.25" />
+    <path d="M5.5 5h1.25M9.25 5h1.25M5.5 8h1.25M9.25 8h1.25M6.5 14v-3h3v3" />
+  {:else if name === 'people'}
+    <circle cx="5.75" cy="5.25" r="2.25" />
+    <path d="M1.75 13.25c0-2.25 1.75-3.75 4-3.75s4 1.5 4 3.75" />
+    <circle cx="11.25" cy="6" r="1.75" />
+    <path d="M11.25 9.75c1.75 0 3 1.15 3 3.25" />
+  {:else if name === 'team'}
+    <circle cx="8" cy="4.5" r="2" />
+    <path d="M4.75 11.75c0-1.9 1.45-3.25 3.25-3.25s3.25 1.35 3.25 3.25" />
+    <circle cx="3.25" cy="6.5" r="1.4" />
+    <path d="M1.5 12.25c0-1.3.75-2.25 2-2.5" />
+    <circle cx="12.75" cy="6.5" r="1.4" />
+    <path d="M14.5 12.25c0-1.3-.75-2.25-2-2.5" />
+  {:else if name === 'bot'}
+    <path d="M8 2v2" />
+    <rect x="2.5" y="4" width="11" height="8.5" rx="2" />
+    <circle cx="5.75" cy="8.25" r="1" fill="currentColor" stroke="none" />
+    <circle cx="10.25" cy="8.25" r="1" fill="currentColor" stroke="none" />
+    <path d="M5.75 10.5h4.5" />
+    <path d="M1.25 7.5v2M14.75 7.5v2" />
+  {:else if name === 'activity'}
+    <path d="M1.5 8h2.75l1.75-4.5L9.5 12.5 11.5 8h3" />
+  {:else if name === 'compare'}
+    <circle cx="4" cy="4" r="1.6" />
+    <circle cx="12" cy="12" r="1.6" />
+    <path d="M4 5.75v4.5A1.75 1.75 0 0 0 5.75 12H8" />
+    <path d="M6.75 10.5L8.25 12l-1.5 1.5" />
+    <path d="M12 10.25v-4.5A1.75 1.75 0 0 0 10.25 4H8" />
+    <path d="M9.25 2.5L7.75 4l1.5 1.5" />
+  {:else if name === 'play'}
+    <path d="M4.5 3.25l8.25 4.75-8.25 4.75V3.25Z" />
+  {:else if name === 'shield'}
+    <path d="M8 1.75L2.75 3.75v4c0 3.2 2.2 5.45 5.25 6.5 3.05-1.05 5.25-3.3 5.25-6.5v-4L8 1.75Z" />
+  {:else if name === 'command'}
+    <path d="M4.5 6a1.75 1.75 0 1 1 1.75-1.75v7.5a1.75 1.75 0 1 1-1.75-1.75h7a1.75 1.75 0 1 1-1.75 1.75v-7.5A1.75 1.75 0 1 1 11.5 6h-7Z" />
+  {:else if name === 'inbox'}
+    <path d="M2.25 9.5L3.5 3.25a1 1 0 0 1 1-.75h7a1 1 0 0 1 1 .75l1.25 6.25" />
+    <path d="M2.25 9.5h3.25l1 1.75h3l1-1.75h3.25v3a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1v-3Z" />
+  {:else if name === 'bookmark'}
+    <path d="M3.75 2.5A1.25 1.25 0 0 1 5 1.25h6a1.25 1.25 0 0 1 1.25 1.25v11.75L8 11.25l-4.25 3V2.5Z" />
+  {:else if name === 'sparkles'}
+    <path d="M6.5 2L7.7 5.8L11.5 7L7.7 8.2L6.5 12L5.3 8.2L1.5 7L5.3 5.8L6.5 2Z" />
+    <path d="M12.25 9.5L12.9 11.35L14.75 12L12.9 12.65L12.25 14.5L11.6 12.65L9.75 12L11.6 11.35L12.25 9.5Z" />
+  {:else if name === 'user'}
+    <circle cx="8" cy="5.25" r="2.75" />
+    <path d="M2.75 13.75c0-2.5 2.35-4 5.25-4s5.25 1.5 5.25 4" />
+  {:else if name === 'arrow-right'}
+    <path d="M3 8h10" />
+    <path d="M9.25 4.25L13 8l-3.75 3.75" />
+  {:else if name === 'filter'}
+    <path d="M2 3.25h12L9.5 8.5v4l-3 1.5V8.5L2 3.25Z" />
+  {:else if name === 'cpu'}
+    <rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1" />
+    <path d="M6 1.75v2.5M10 1.75v2.5M6 11.75v2.5M10 11.75v2.5M1.75 6h2.5M1.75 10h2.5M11.75 6h2.5M11.75 10h2.5" />
+  {:else if name === 'dollar'}
+    <path d="M8 1.75v12.5" />
+    <path d="M10.75 4.75c0-1.15-1.2-2-2.75-2s-2.75.85-2.75 2c0 2.5 5.5 1.5 5.5 4.5 0 1.2-1.2 2-2.75 2s-2.75-.85-2.75-2" />
+  {:else if name === 'layers'}
+    <path d="M8 2L14 5.25 8 8.5 2 5.25 8 2Z" />
+    <path d="M2 8.25L8 11.5l6-3.25" />
+    <path d="M2 11.25L8 14.5l6-3.25" />
+  {:else if name === 'zap'}
+    <path d="M8.75 1.75L3 9h4.5l-.75 5.25L13 7H8.5l.25-5.25Z" />
+  {:else if name === 'info'}
+    <circle cx="8" cy="8" r="6" />
+    <path d="M8 7.25v4" />
+    <circle cx="8" cy="5" r="0.7" fill="currentColor" stroke="none" />
   {/if}
 </svg>

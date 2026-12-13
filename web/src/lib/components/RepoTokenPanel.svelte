@@ -1,53 +1,78 @@
 <script lang="ts">
   import type {
     AgentIdentity,
+    BranchInfo,
     CapabilityToken,
     ChangeStack,
     Intent,
-    MintTokenResponse,
+    OrgSummary,
+    OutboundWebhook,
+    RepoCollaborator,
+    RepoPermission,
+    RepoTeamAccess,
     Repository,
-    User
+    Team,
+    User,
+    UserSummary,
+    WebhookDelivery
   } from '../types';
   import * as api from '../api';
-  import { formatUTC, parseRepoPolicy, shortID, statusBadgeClasses } from '../format';
+  import { formatUTC, shortID, statusBadgeClasses } from '../format';
+  import { repoTabPath } from '../router';
   import Icons from './Icons.svelte';
-  import GovernanceSettingsSection from './GovernanceSettingsSection.svelte';
+
+  type SettingsSection = 'general' | 'access' | 'mirror' | 'webhooks';
 
   interface Props {
     selectedRepo: Repository | null;
     currentUser: User | null;
-    agents: AgentIdentity[];
-    tokens: CapabilityToken[];
-    intents: Intent[];
-    stacks: ChangeStack[];
+    agents?: AgentIdentity[];
+    tokens?: CapabilityToken[];
+    intents?: Intent[];
+    stacks?: ChangeStack[];
     onRepositoriesChanged: (selectSlug?: string) => Promise<void>;
-    onAgentsChanged: () => Promise<void>;
-    onTokensChanged: () => Promise<void>;
+    onAgentsChanged?: () => Promise<void>;
+    onTokensChanged?: () => Promise<void>;
+    onNavigate?: (path: string) => void;
     onNotify: (kind: 'success' | 'error', message: string) => void;
   }
 
   let {
     selectedRepo,
     currentUser,
-    agents,
-    tokens,
-    intents,
-    stacks,
+    tokens = [],
+    stacks = [],
     onRepositoriesChanged,
-    onAgentsChanged,
-    onTokensChanged,
+    onNavigate,
     onNotify
   }: Props = $props();
 
-  // Create Repository Form
-  let newOwnerSlug = $state('acme');
-  let newRepoName = $state('');
-  let newRepoDesc = $state('');
-  let newRepoVisibility = $state<'private' | 'internal' | 'public'>('private');
-  let newDefaultBranch = $state('main');
-  let creatingRepo = $state(false);
+  let activeSection = $state<SettingsSection>('general');
 
-  // Mirror Config (all G7 fields + bidirectional writeback)
+  // --- Section 1: General + Danger Zone ---
+  let editDescription = $state('');
+  let editVisibility = $state<'private' | 'internal' | 'public'>('private');
+  let editDefaultBranch = $state('main');
+  let branches = $state<BranchInfo[]>([]);
+  let savingGeneral = $state(false);
+  let togglingArchive = $state(false);
+  let deleteConfirmSlug = $state('');
+  let deletingRepo = $state(false);
+
+  // --- Section 2: Collaborators & Teams ---
+  let users = $state<UserSummary[]>([]);
+  let orgs = $state<OrgSummary[]>([]);
+  let availableTeams = $state<Array<Team & { org_slug: string }>>([]);
+  let repoCollabs = $state<RepoCollaborator[]>([]);
+  let repoTeams = $state<RepoTeamAccess[]>([]);
+  let collabUserId = $state('');
+  let collabPerm = $state<RepoPermission>('write');
+  let repoTeamId = $state('');
+  let repoTeamPerm = $state<RepoPermission>('write');
+  let loadingAccess = $state(false);
+  let accessBusy = $state(false);
+
+  // --- Section 3: Upstream Git Mirror ---
   let mirrorEnabled = $state(false);
   let mirrorProvider = $state('github');
   let mirrorUpstreamURL = $state('');
@@ -63,191 +88,263 @@
   let pushingMirror = $state(false);
   let pushStackId = $state('');
 
-  // Policy Config (ALL RepoPolicy fields)
-  let allowOperatorApprove = $state(true);
-  let allowHumanSelfApprove = $state(false);
-  let requirePlanGate = $state(true);
-  let requireVerification = $state(true);
-  let requireUntaint = $state(false);
-  let allowCleanAgentsMD = $state(false);
-  let secretScanPushMode = $state<'default' | 'enabled' | 'disabled'>('default');
-  let requireAttestationOnMerge = $state(false);
-  let requireCodeOwners = $state(false);
-  let debounceWindowSec = $state(20);
-  let protectedBranchesText = $state('');
-  let sensitivePathGlobsText = $state('');
-  let readDenyPathGlobsText = $state('');
-  let savingPolicy = $state(false);
-
-  // Register & Manage Agent Identities
-  let newAgentSlug = $state('');
-  let newAgentDisplayName = $state('');
-  let newAgentKind = $state('local_cli');
-  let newAgentRuntime = $state('claude-code');
-  let newAgentModel = $state('');
-  let creatingAgent = $state(false);
-  let togglingAgentId = $state<string | null>(null);
-
-  // Mint vsc_ Capability Token Form (complete fields)
-  const ALL_SCOPES = [
-    'read:repo',
-    'read:external_context',
-    'write:intent_plan',
-    'write:changes',
-    'exec:verify',
-    'write:telemetry',
-    'write:review_feedback'
+  // --- Section 4: Outbound Webhooks ---
+  const WEBHOOK_EVENT_PRESETS = [
+    '*',
+    'intent.plan_pending',
+    'intent.plan_approved',
+    'stack.created',
+    'stack.submitted',
+    'stack.merged',
+    'stack.closed',
+    'review.submitted',
+    'comment.created',
+    'verification.completed',
+    'taint.triggered',
+    'release.published'
   ];
-  let mintAgentId = $state('');
-  let mintIntentId = $state('');
-  let mintLabel = $state('');
-  let mintScopes = $state<string[]>(['read:repo', 'write:intent_plan', 'exec:verify', 'write:telemetry']);
-  let mintPathGlobs = $state('**');
-  let mintDenyPathGlobs = $state('');
-  let mintAllowedBranches = $state('');
-  let mintTTLSeconds = $state(14400);
-  let mintMaxTokens = $state(2000000);
-  let mintMaxCostUSD = $state('');
-  let mintMaxVerifyRuns = $state(15);
-  let mintMaxConcurrentSandboxes = $state(2);
-  let mintingToken = $state(false);
-  let mintedSecret = $state<MintTokenResponse | null>(null);
-  let untaintReasons = $state<Record<string, string>>({});
 
-  // Human vsp_ Personal Access Tokens
-  let pats = $state<CapabilityToken[]>([]);
-  let patTTL = $state('720h');
-  let patRepoScoped = $state(false);
-  let mintingPAT = $state(false);
-  let mintedPAT = $state<MintTokenResponse | null>(null);
+  let webhooks = $state<OutboundWebhook[]>([]);
+  let newHookURL = $state('');
+  let newHookSecret = $state('');
+  let newHookEvents = $state<string[]>(['*']);
+  let creatingHook = $state(false);
+  let activeDeliveriesHookId = $state<string | null>(null);
+  let deliveries = $state<WebhookDelivery[]>([]);
+  let loadingDeliveries = $state(false);
+  let redeliveringId = $state<string | null>(null);
 
-  // Archive & Danger Zone
-  let togglingArchive = $state(false);
-  let deleteConfirmSlug = $state('');
-  let deletingRepo = $state(false);
+  const activeTokensCount = $derived(tokens.filter((t) => !t.revoked_at).length);
+  const taintedTokensCount = $derived(
+    tokens.filter((t) => !t.revoked_at && t.taint_state !== 'clean').length
+  );
+  const totalAccessCount = $derived(repoCollabs.length + repoTeams.length);
 
-  function splitList(raw: string): string[] {
-    return raw
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
+  let loadedRepoId = '';
 
   $effect(() => {
-    if (selectedRepo) {
-      mirrorEnabled = selectedRepo.mirror_enabled;
-      mirrorProvider = selectedRepo.mirror_provider || 'github';
-      mirrorUpstreamURL = selectedRepo.mirror_upstream_url ?? '';
-      mirrorTrunkBranch = selectedRepo.mirror_upstream_trunk_branch || selectedRepo.default_branch || 'main';
-      mirrorAuthKind = selectedRepo.mirror_auth_kind || 'none';
-      mirrorAuthCredentialRef = selectedRepo.mirror_auth_ref ?? '';
-      mirrorWebhookSecretRef = selectedRepo.mirror_webhook_secret_ref ?? '';
-      mirrorBidirectional = Boolean(selectedRepo.mirror_bidirectional);
-      mirrorRemoteAPIBase = selectedRepo.mirror_remote_api_base ?? '';
-      const sec = selectedRepo.mirror_interval_sec ?? 900;
-      mirrorInterval = sec > 0 ? `${Math.max(1, Math.round(sec / 60))}m` : '0';
+    const r = selectedRepo;
+    if (!r) {
+      loadedRepoId = '';
+      branches = [];
+      repoCollabs = [];
+      repoTeams = [];
+      webhooks = [];
+      activeDeliveriesHookId = null;
+      deliveries = [];
+      return;
+    }
 
-      const pol = parseRepoPolicy(selectedRepo.policy_json);
-      allowOperatorApprove = pol.allow_operator_approve_agent;
-      allowHumanSelfApprove = pol.allow_human_self_approve;
-      requirePlanGate = pol.require_plan_gate;
-      requireVerification = pol.require_verification;
-      requireUntaint = pol.require_hitl_untaint_before_write;
-      allowCleanAgentsMD = pol.allow_clean_agents_md_edit;
-      secretScanPushMode =
-        pol.secret_scan_push_enabled === true
-          ? 'enabled'
-          : pol.secret_scan_push_enabled === false
-            ? 'disabled'
-            : 'default';
-      requireAttestationOnMerge = Boolean(pol.require_attestation_on_merge);
-      requireCodeOwners = Boolean(pol.require_codeowners);
-      debounceWindowSec = pol.debounce_window_sec ?? 20;
-      protectedBranchesText = (pol.protected_branches ?? []).join('\n');
-      sensitivePathGlobsText = (pol.sensitive_path_globs ?? []).join('\n');
-      readDenyPathGlobsText = (pol.read_deny_path_globs ?? []).join('\n');
-      deleteConfirmSlug = '';
+    // Sync General fields
+    editDescription = r.description ?? '';
+    editVisibility = r.visibility ?? 'private';
+    editDefaultBranch = r.default_branch || 'main';
+    deleteConfirmSlug = '';
+
+    // Sync Mirror fields
+    mirrorEnabled = Boolean(r.mirror_enabled);
+    mirrorProvider = r.mirror_provider || 'github';
+    mirrorUpstreamURL = r.mirror_upstream_url ?? '';
+    mirrorTrunkBranch = r.mirror_upstream_trunk_branch || r.default_branch || 'main';
+    mirrorAuthKind = r.mirror_auth_kind || 'none';
+    mirrorAuthCredentialRef = r.mirror_auth_ref ?? '';
+    mirrorWebhookSecretRef = r.mirror_webhook_secret_ref ?? '';
+    mirrorBidirectional = Boolean(r.mirror_bidirectional);
+    mirrorRemoteAPIBase = r.mirror_remote_api_base ?? '';
+    const sec = r.mirror_interval_sec ?? 900;
+    mirrorInterval = sec > 0 ? `${Math.max(1, Math.round(sec / 60))}m` : '0';
+
+    if (r.id !== loadedRepoId) {
+      loadedRepoId = r.id;
+      activeDeliveriesHookId = null;
+      deliveries = [];
+      void loadRepoSettingsData(r);
     }
   });
 
-  $effect(() => {
-    if (currentUser?.username) {
-      newOwnerSlug = currentUser.username;
-    }
-    if (currentUser) {
-      void loadPATs();
-    } else {
-      pats = [];
-    }
-  });
-
-  $effect(() => {
-    if (!mintAgentId && agents.length > 0) {
-      mintAgentId = agents[0].id;
-    }
-  });
-
-  async function loadPATs() {
+  async function loadRepoSettingsData(r: Repository) {
+    loadingAccess = true;
     try {
-      pats = await api.listPATs();
-    } catch {
-      pats = [];
-    }
-  }
+      const [brList, cList, rtList, whList, uList, oList] = await Promise.all([
+        api.listBranches(r.owner_slug, r.name).catch(() => [] as BranchInfo[]),
+        api.listRepoCollaborators(r.owner_slug, r.name).catch(() => [] as RepoCollaborator[]),
+        api.listRepoTeams(r.owner_slug, r.name).catch(() => [] as RepoTeamAccess[]),
+        api.listWebhooks(r.owner_slug, r.name).catch(() => [] as OutboundWebhook[]),
+        currentUser ? api.listUsers({ limit: 100 }).catch(() => [] as UserSummary[]) : Promise.resolve([] as UserSummary[]),
+        currentUser ? api.listOrgs(undefined, 50).catch(() => [] as OrgSummary[]) : Promise.resolve([] as OrgSummary[])
+      ]);
+      branches = brList;
+      repoCollabs = cList;
+      repoTeams = rtList;
+      webhooks = whList;
+      users = uList;
+      orgs = oList;
 
-  async function handleCreateRepo(e: SubmitEvent) {
-    e.preventDefault();
-    if (!newOwnerSlug.trim() || !newRepoName.trim()) return;
-    creatingRepo = true;
-    try {
-      const created = await api.createRepository({
-        owner_slug: newOwnerSlug.trim(),
-        name: newRepoName.trim(),
-        description: newRepoDesc.trim(),
-        visibility: newRepoVisibility,
-        default_branch: newDefaultBranch.trim() || 'main'
-      });
-      newRepoName = '';
-      newRepoDesc = '';
-      await onRepositoriesChanged(`${created.owner_slug}/${created.name}`);
-      onNotify('success', `Repository ${created.owner_slug}/${created.name} initialized`);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to create repository');
+      // Load teams for repo's org (or all accessible orgs up to 6) so team names resolve cleanly
+      const targetOrgs = r.org_id
+        ? oList.filter((o) => o.org_id === r.org_id || o.slug === r.owner_slug)
+        : oList.slice(0, 6);
+      const teamBatches = await Promise.all(
+        targetOrgs.map(async (org) => {
+          const list = await api.listOrgTeams(org.slug).catch(() => [] as Team[]);
+          return list.map((t) => ({ ...t, org_slug: org.slug }));
+        })
+      );
+      availableTeams = teamBatches.flat();
     } finally {
-      creatingRepo = false;
+      loadingAccess = false;
     }
   }
 
-  async function handleSavePolicy(e: SubmitEvent) {
+  function userInitials(u?: { display_name?: string; username?: string } | null): string {
+    const src = (u?.display_name || u?.username || '?').trim();
+    const parts = src.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return src.slice(0, 2).toUpperCase();
+  }
+
+  // --- General Handlers ---
+  async function handleSaveGeneral(e: SubmitEvent) {
     e.preventDefault();
     if (!selectedRepo) return;
-    savingPolicy = true;
+    savingGeneral = true;
     try {
-      await api.updateRepositoryPolicy(selectedRepo.owner_slug, selectedRepo.name, {
-        allow_operator_approve_agent: allowOperatorApprove,
-        allow_human_self_approve: allowHumanSelfApprove,
-        require_plan_gate: requirePlanGate,
-        require_verification: requireVerification,
-        require_hitl_untaint_before_write: requireUntaint,
-        allow_clean_agents_md_edit: allowCleanAgentsMD,
-        secret_scan_push_enabled:
-          secretScanPushMode === 'enabled' ? true : secretScanPushMode === 'disabled' ? false : null,
-        require_attestation_on_merge: requireAttestationOnMerge,
-        require_codeowners: requireCodeOwners,
-        debounce_window_sec: Math.max(0, Number(debounceWindowSec) || 0),
-        protected_branches: splitList(protectedBranchesText),
-        sensitive_path_globs: splitList(sensitivePathGlobsText),
-        read_deny_path_globs: splitList(readDenyPathGlobsText)
+      await api.updateRepository(selectedRepo.owner_slug, selectedRepo.name, {
+        description: editDescription.trim(),
+        visibility: editVisibility,
+        default_branch: editDefaultBranch.trim() || selectedRepo.default_branch || 'main'
       });
       await onRepositoriesChanged();
-      onNotify('success', 'Updated repository security & HITL policy');
+      onNotify('success', 'Saved repository general settings');
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to update policy');
+      onNotify('error', err instanceof Error ? err.message : 'Failed to save repository settings');
     } finally {
-      savingPolicy = false;
+      savingGeneral = false;
     }
   }
 
+  async function handleToggleArchive() {
+    if (!selectedRepo) return;
+    togglingArchive = true;
+    try {
+      const nextArchived = !Boolean(selectedRepo.is_archived);
+      await api.updateRepository(selectedRepo.owner_slug, selectedRepo.name, { is_archived: nextArchived });
+      await onRepositoriesChanged();
+      onNotify('success', nextArchived ? 'Repository archived (read-only)' : 'Repository unarchived');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to toggle archive state');
+    } finally {
+      togglingArchive = false;
+    }
+  }
+
+  async function handleDeleteRepository() {
+    if (!selectedRepo) return;
+    const fullSlug = `${selectedRepo.owner_slug}/${selectedRepo.name}`;
+    if (deleteConfirmSlug.trim() !== fullSlug) return;
+    deletingRepo = true;
+    try {
+      await api.deleteRepository(selectedRepo.owner_slug, selectedRepo.name);
+      deleteConfirmSlug = '';
+      await onRepositoriesChanged('');
+      onNotify('success', `Deleted repository ${fullSlug}`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to delete repository');
+    } finally {
+      deletingRepo = false;
+    }
+  }
+
+  // --- Collaborators & Teams Handlers ---
+  async function handleUpsertCollab(e: SubmitEvent) {
+    e.preventDefault();
+    if (!selectedRepo || !collabUserId.trim()) return;
+    accessBusy = true;
+    try {
+      await api.upsertRepoCollaborator(selectedRepo.owner_slug, selectedRepo.name, collabUserId.trim(), collabPerm);
+      collabUserId = '';
+      repoCollabs = await api.listRepoCollaborators(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', 'Updated repository collaborator');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to update collaborator');
+    } finally {
+      accessBusy = false;
+    }
+  }
+
+  async function handleChangeCollabPerm(userId: string, permission: RepoPermission) {
+    if (!selectedRepo) return;
+    accessBusy = true;
+    try {
+      await api.upsertRepoCollaborator(selectedRepo.owner_slug, selectedRepo.name, userId, permission);
+      repoCollabs = await api.listRepoCollaborators(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', `Updated collaborator permission → ${permission}`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to update permission');
+    } finally {
+      accessBusy = false;
+    }
+  }
+
+  async function handleRemoveCollab(userId: string) {
+    if (!selectedRepo) return;
+    accessBusy = true;
+    try {
+      await api.removeRepoCollaborator(selectedRepo.owner_slug, selectedRepo.name, userId);
+      repoCollabs = await api.listRepoCollaborators(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', 'Removed repository collaborator');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to remove collaborator');
+    } finally {
+      accessBusy = false;
+    }
+  }
+
+  async function handleUpsertRepoTeam(e: SubmitEvent) {
+    e.preventDefault();
+    if (!selectedRepo || !repoTeamId.trim()) return;
+    accessBusy = true;
+    try {
+      await api.upsertRepoTeam(selectedRepo.owner_slug, selectedRepo.name, repoTeamId.trim(), repoTeamPerm);
+      repoTeamId = '';
+      repoTeams = await api.listRepoTeams(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', 'Updated repository team access');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to update repository team');
+    } finally {
+      accessBusy = false;
+    }
+  }
+
+  async function handleChangeRepoTeamPerm(teamId: string, permission: RepoPermission) {
+    if (!selectedRepo) return;
+    accessBusy = true;
+    try {
+      await api.upsertRepoTeam(selectedRepo.owner_slug, selectedRepo.name, teamId, permission);
+      repoTeams = await api.listRepoTeams(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', `Updated team permission → ${permission}`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to update team permission');
+    } finally {
+      accessBusy = false;
+    }
+  }
+
+  async function handleRemoveRepoTeam(teamId: string) {
+    if (!selectedRepo) return;
+    accessBusy = true;
+    try {
+      await api.removeRepoTeam(selectedRepo.owner_slug, selectedRepo.name, teamId);
+      repoTeams = await api.listRepoTeams(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', 'Removed repository team access');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to remove repository team');
+    } finally {
+      accessBusy = false;
+    }
+  }
+
+  // --- Mirror Handlers ---
   async function handleSaveMirror(e: SubmitEvent) {
     e.preventDefault();
     if (!selectedRepo) return;
@@ -315,353 +412,674 @@
     }
   }
 
-  async function handleCreateAgent(e: SubmitEvent) {
-    e.preventDefault();
-    if (!newAgentSlug.trim() || !newAgentDisplayName.trim()) return;
-    creatingAgent = true;
-    try {
-      const ag = await api.createAgent({
-        slug: newAgentSlug.trim(),
-        display_name: newAgentDisplayName.trim(),
-        agent_kind: newAgentKind,
-        runtime_family: newAgentRuntime.trim() || 'custom',
-        default_model: newAgentModel.trim() || undefined
-      });
-      newAgentSlug = '';
-      newAgentDisplayName = '';
-      newAgentModel = '';
-      await onAgentsChanged();
-      mintAgentId = ag.id;
-      onNotify('success', `Registered agent ${ag.slug}`);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to register agent');
-    } finally {
-      creatingAgent = false;
+  // --- Webhook Handlers ---
+  function toggleHookEvent(ev: string) {
+    if (ev === '*') {
+      newHookEvents = ['*'];
+      return;
     }
-  }
-
-  async function handleToggleAgentActive(ag: AgentIdentity) {
-    togglingAgentId = ag.id;
-    try {
-      await api.updateAgent(ag.id, { is_active: !ag.is_active });
-      await onAgentsChanged();
-      onNotify('success', `${ag.is_active ? 'Disabled' : 'Activated'} agent ${ag.slug}`);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to update agent status');
-    } finally {
-      togglingAgentId = null;
-    }
-  }
-
-  function toggleScope(scope: string) {
-    if (mintScopes.includes(scope)) {
-      mintScopes = mintScopes.filter((s) => s !== scope);
+    const withoutWild = newHookEvents.filter((e) => e !== '*');
+    if (withoutWild.includes(ev)) {
+      const next = withoutWild.filter((e) => e !== ev);
+      newHookEvents = next.length > 0 ? next : ['*'];
     } else {
-      mintScopes = [...mintScopes, scope];
+      newHookEvents = [...withoutWild, ev];
     }
   }
 
-  async function handleMintToken(e: SubmitEvent) {
+  async function handleCreateWebhook(e: SubmitEvent) {
     e.preventDefault();
-    if (!selectedRepo || !mintAgentId) return;
-    mintingToken = true;
+    if (!selectedRepo || !newHookURL.trim()) return;
+    creatingHook = true;
     try {
-      const globs = splitList(mintPathGlobs);
-      const denyGlobs = splitList(mintDenyPathGlobs);
-      const allowedBranches = splitList(mintAllowedBranches);
-      const parsedCost = mintMaxCostUSD.trim() ? Number(mintMaxCostUSD) : null;
-      const res = await api.mintToken(selectedRepo.owner_slug, selectedRepo.name, {
-        agent_identity_id: mintAgentId,
-        intent_id: mintIntentId || null,
-        label: mintLabel.trim() || undefined,
-        scopes: mintScopes,
-        path_globs: globs.length > 0 ? globs : ['**'],
-        deny_path_globs: denyGlobs.length > 0 ? denyGlobs : undefined,
-        allowed_branches: allowedBranches.length > 0 ? allowedBranches : undefined,
-        ttl_seconds: Number(mintTTLSeconds) || 14400,
-        max_token_budget: Number(mintMaxTokens) || 2000000,
-        max_cost_usd: parsedCost !== null && !Number.isNaN(parsedCost) ? parsedCost : null,
-        max_verification_runs: Number(mintMaxVerifyRuns) || 15,
-        max_concurrent_sandboxes: Number(mintMaxConcurrentSandboxes) || 2
+      await api.createWebhook(selectedRepo.owner_slug, selectedRepo.name, {
+        url: newHookURL.trim(),
+        secret: newHookSecret.trim() || undefined,
+        events: newHookEvents.length > 0 ? newHookEvents : ['*'],
+        is_active: true
       });
-      mintedSecret = res;
-      await onTokensChanged();
-      onNotify('success', `Minted vsc_ capability token (${res.token_hint})`);
+      newHookURL = '';
+      newHookSecret = '';
+      webhooks = await api.listWebhooks(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', 'Created outbound webhook');
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to mint vsc_ token');
+      onNotify('error', err instanceof Error ? err.message : 'Failed to create outbound webhook');
     } finally {
-      mintingToken = false;
+      creatingHook = false;
     }
   }
 
-  async function handleMintPAT(e: SubmitEvent) {
-    e.preventDefault();
-    mintingPAT = true;
+  async function handleToggleWebhook(wh: OutboundWebhook) {
+    if (!selectedRepo) return;
     try {
-      const res = await api.mintPAT({
-        repo_id: patRepoScoped && selectedRepo ? selectedRepo.id : null,
-        ttl: patTTL.trim() || '720h'
+      await api.updateWebhook(selectedRepo.owner_slug, selectedRepo.name, wh.webhook_id, {
+        is_active: !wh.is_active
       });
-      mintedPAT = res;
-      await loadPATs();
-      onNotify('success', `Minted Human PAT (${res.token_hint})`);
+      webhooks = await api.listWebhooks(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', `${wh.is_active ? 'Paused' : 'Activated'} webhook`);
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to mint Human PAT');
+      onNotify('error', err instanceof Error ? err.message : 'Failed to update webhook');
+    }
+  }
+
+  async function handleDeleteWebhook(webhookId: string) {
+    if (!selectedRepo) return;
+    try {
+      await api.deleteWebhook(selectedRepo.owner_slug, selectedRepo.name, webhookId);
+      if (activeDeliveriesHookId === webhookId) {
+        activeDeliveriesHookId = null;
+        deliveries = [];
+      }
+      webhooks = await api.listWebhooks(selectedRepo.owner_slug, selectedRepo.name);
+      onNotify('success', 'Deleted outbound webhook');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to delete webhook');
+    }
+  }
+
+  async function inspectDeliveries(webhookId: string) {
+    if (!selectedRepo) return;
+    if (activeDeliveriesHookId === webhookId) {
+      activeDeliveriesHookId = null;
+      deliveries = [];
+      return;
+    }
+    activeDeliveriesHookId = webhookId;
+    loadingDeliveries = true;
+    try {
+      deliveries = await api.listWebhookDeliveries(selectedRepo.owner_slug, selectedRepo.name, webhookId);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to load deliveries');
+      deliveries = [];
     } finally {
-      mintingPAT = false;
+      loadingDeliveries = false;
     }
   }
 
-  async function handleRevokePAT(tokenId: string) {
-    try {
-      await api.revokePAT(tokenId);
-      await loadPATs();
-      onNotify('success', `Revoked PAT ${shortID(tokenId)}`);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to revoke PAT');
-    }
-  }
-
-  async function handleUntaint(tokenId: string) {
+  async function handleRedeliver(webhookId: string, deliveryId: string) {
     if (!selectedRepo) return;
-    const reason = (untaintReasons[tokenId] || 'Reviewed external context in HITL workbench').trim();
+    redeliveringId = deliveryId;
     try {
-      await api.untaintToken(selectedRepo.owner_slug, selectedRepo.name, tokenId, reason);
-      await onTokensChanged();
-      onNotify('success', `Untainted token ${shortID(tokenId)}`);
+      await api.redeliverWebhook(selectedRepo.owner_slug, selectedRepo.name, webhookId, deliveryId);
+      deliveries = await api.listWebhookDeliveries(selectedRepo.owner_slug, selectedRepo.name, webhookId);
+      onNotify('success', `Redelivered webhook ${shortID(deliveryId, 8)}`);
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to untaint token');
-    }
-  }
-
-  async function handleRevoke(tokenId: string) {
-    if (!selectedRepo) return;
-    try {
-      await api.revokeToken(selectedRepo.owner_slug, selectedRepo.name, tokenId);
-      await onTokensChanged();
-      onNotify('success', `Revoked token ${shortID(tokenId)}`);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to revoke token');
-    }
-  }
-
-  async function handleToggleArchive() {
-    if (!selectedRepo) return;
-    togglingArchive = true;
-    try {
-      const nextArchived = !Boolean(selectedRepo.is_archived);
-      await api.updateRepository(selectedRepo.owner_slug, selectedRepo.name, { is_archived: nextArchived });
-      await onRepositoriesChanged();
-      onNotify('success', nextArchived ? 'Repository archived (read-only)' : 'Repository unarchived');
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to toggle archive state');
+      onNotify('error', err instanceof Error ? err.message : 'Redelivery failed');
     } finally {
-      togglingArchive = false;
-    }
-  }
-
-  async function handleDeleteRepository() {
-    if (!selectedRepo) return;
-    const fullSlug = `${selectedRepo.owner_slug}/${selectedRepo.name}`;
-    if (deleteConfirmSlug.trim() !== fullSlug) return;
-    deletingRepo = true;
-    try {
-      await api.deleteRepository(selectedRepo.owner_slug, selectedRepo.name);
-      deleteConfirmSlug = '';
-      await onRepositoriesChanged('');
-      onNotify('success', `Deleted repository ${fullSlug}`);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Failed to delete repository');
-    } finally {
-      deletingRepo = false;
-    }
-  }
-
-  async function copyToken(text: string, label = 'token') {
-    try {
-      await navigator.clipboard.writeText(text);
-      onNotify('success', `Copied ${label} to clipboard`);
-    } catch {
-      onNotify('error', 'Clipboard copy failed');
+      redeliveringId = null;
     }
   }
 </script>
 
-<!-- GitHub Repository Settings Two-Column Layout -->
-<div class="grid grid-cols-1 gap-6 lg:grid-cols-12" data-testid="repos-tokens-workbench">
-  <!-- Left Settings Navigation Sidebar -->
-  <aside class="lg:col-span-3">
-    <nav class="sticky top-28 space-y-1 text-xs" aria-label="Settings sections">
-      <div class="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gh-muted">Repository</div>
-      <a href="#settings-create-repo" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="repo" size={14} class="text-gh-muted" />
-        <span>Create Repository</span>
-      </a>
-      <a href="#settings-mirror" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="sync" size={14} class="text-gh-muted" />
-        <span>Upstream Git Mirror</span>
-      </a>
-      <a href="#settings-policy" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="shield-check" size={14} class="text-gh-muted" />
-        <span>Security &amp; HITL Policy</span>
-      </a>
-      <a href="#settings-webhooks" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="webhook" size={14} class="text-gh-muted" />
-        <span>Outbound Webhooks</span>
-      </a>
-      <a href="#settings-danger" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-danger hover:bg-gh-danger-subtle/50">
-        <Icons name="archive" size={14} />
-        <span>Archive &amp; Danger Zone</span>
-      </a>
-
-      <div class="mt-3 border-t border-gh-border-muted px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-gh-muted">
-        Zero-Trust Credentials
+<!-- Focused GitHub Repository Settings Two-Column Layout -->
+<div class="gh-grid-2-left" data-testid="repos-tokens-workbench">
+  <!-- Left Settings Navigation Sidebar + Quick Links Card -->
+  <aside class="space-y-4">
+    <nav class="gh-card p-2 text-xs" aria-label="Repository settings navigation">
+      <div class="px-2.5 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-wide text-gh-muted">
+        Repository Settings
       </div>
-      <a href="#settings-tokens" class="flex items-center justify-between gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <span class="flex items-center gap-2">
-          <Icons name="key" size={14} class="text-gh-muted" />
-          <span>vsc_ Capability Tokens</span>
-        </span>
-        <span class="gh-counter">{tokens.length}</span>
-      </a>
-      <a href="#settings-pats" class="flex items-center justify-between gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <span class="flex items-center gap-2">
-          <Icons name="lock" size={14} class="text-gh-muted" />
-          <span>Human PATs (vsp_)</span>
-        </span>
-        <span class="gh-counter">{pats.length}</span>
-      </a>
-      <a href="#settings-agents" class="flex items-center justify-between gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <span class="flex items-center gap-2">
-          <Icons name="sparkle" size={14} class="text-gh-muted" />
-          <span>Agent Identities</span>
-        </span>
-        <span class="gh-counter">{agents.length}</span>
-      </a>
-      <a href="#settings-ssh-keys" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="key" size={14} class="text-gh-muted" />
-        <span>SSH Public Keys</span>
-      </a>
+      <div class="space-y-0.5">
+        <button
+          type="button"
+          data-testid="settings-nav-general"
+          aria-current={activeSection === 'general' ? 'page' : undefined}
+          onclick={() => (activeSection = 'general')}
+          class="settings-nav-item {activeSection === 'general' ? 'active' : ''}"
+        >
+          <span class="flex items-center gap-2">
+            <Icons name="sliders" size={14} class={activeSection === 'general' ? 'text-gh-accent' : 'text-gh-muted'} />
+            <span>General</span>
+          </span>
+          {#if selectedRepo?.is_archived}
+            <span class="gh-pill gh-pill-attention px-1.5 py-0 text-[10px]">Archived</span>
+          {/if}
+        </button>
 
-      <div class="mt-3 border-t border-gh-border-muted px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-gh-muted">
-        Access &amp; Governance
+        <button
+          type="button"
+          data-testid="settings-nav-access"
+          aria-current={activeSection === 'access' ? 'page' : undefined}
+          onclick={() => (activeSection = 'access')}
+          class="settings-nav-item {activeSection === 'access' ? 'active' : ''}"
+        >
+          <span class="flex items-center gap-2">
+            <Icons name="users" size={14} class={activeSection === 'access' ? 'text-gh-accent' : 'text-gh-muted'} />
+            <span>Collaborators &amp; Teams</span>
+          </span>
+          {#if totalAccessCount > 0}
+            <span class="gh-counter">{totalAccessCount}</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          data-testid="settings-nav-mirror"
+          aria-current={activeSection === 'mirror' ? 'page' : undefined}
+          onclick={() => (activeSection = 'mirror')}
+          class="settings-nav-item {activeSection === 'mirror' ? 'active' : ''}"
+        >
+          <span class="flex items-center gap-2">
+            <Icons name="sync" size={14} class={activeSection === 'mirror' ? 'text-gh-accent' : 'text-gh-muted'} />
+            <span>Upstream Git Mirror</span>
+          </span>
+          {#if selectedRepo?.mirror_enabled}
+            <span
+              class="h-2 w-2 rounded-full {selectedRepo.mirror_last_status === 'failed'
+                ? 'bg-gh-danger-emphasis'
+                : 'bg-gh-success-emphasis'}"
+              title="Mirror enabled ({selectedRepo.mirror_last_status ?? 'ok'})"
+            ></span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          data-testid="settings-nav-webhooks"
+          aria-current={activeSection === 'webhooks' ? 'page' : undefined}
+          onclick={() => (activeSection = 'webhooks')}
+          class="settings-nav-item {activeSection === 'webhooks' ? 'active' : ''}"
+        >
+          <span class="flex items-center gap-2">
+            <Icons name="webhook" size={14} class={activeSection === 'webhooks' ? 'text-gh-accent' : 'text-gh-muted'} />
+            <span>Outbound Webhooks</span>
+          </span>
+          {#if webhooks.length > 0}
+            <span class="gh-counter">{webhooks.length}</span>
+          {/if}
+        </button>
       </div>
-      <a href="#settings-access" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="users" size={14} class="text-gh-muted" />
-        <span>Collaborators &amp; Teams</span>
-      </a>
-      <a href="#settings-orgs" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="building" size={14} class="text-gh-muted" />
-        <span>Organizations</span>
-      </a>
-      <a href="#settings-users" class="flex items-center gap-2 rounded-md px-3 py-1.5 font-medium text-gh-fg hover:bg-gh-subtle">
-        <Icons name="users" size={14} class="text-gh-muted" />
-        <span>Users &amp; Passwords</span>
-      </a>
     </nav>
+
+    <!-- Quick Links Card (Security, Organizations, People, Account) -->
+    <div class="gh-card" data-testid="settings-quick-links">
+      <div class="gh-card-header text-xs">
+        <span>Related Settings &amp; Directories</span>
+      </div>
+      <div class="divide-y divide-gh-border-muted text-xs">
+        {#if selectedRepo}
+          <button
+            type="button"
+            data-testid="quicklink-repo-security"
+            onclick={() => onNavigate?.(repoTabPath(selectedRepo.owner_slug, selectedRepo.name, 'security'))}
+            class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-gh-subtle"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <Icons name="shield" size={14} class="text-gh-accent" />
+              <span class="min-w-0">
+                <span class="block font-semibold text-gh-fg">Security &amp; Zero-Trust Tokens</span>
+                <span class="block text-[11px] text-gh-muted">vsc_ tokens, PathGuard &amp; HITL policy</span>
+              </span>
+            </span>
+            {#if taintedTokensCount > 0}
+              <span class="gh-pill gh-pill-attention">{taintedTokensCount} tainted</span>
+            {:else}
+              <span class="gh-counter">{activeTokensCount}</span>
+            {/if}
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          data-testid="quicklink-orgs"
+          onclick={() =>
+            onNavigate?.(
+              selectedRepo?.org_id
+                ? `/orgs/${encodeURIComponent(selectedRepo.owner_slug)}`
+                : '/orgs'
+            )}
+          class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-gh-subtle"
+        >
+          <span class="flex items-center gap-2">
+            <Icons name="org" size={14} class="text-gh-done" />
+            <span>
+              <span class="block font-semibold text-gh-fg">Organizations</span>
+              <span class="block text-[11px] text-gh-muted">Org memberships, teams &amp; org repos</span>
+            </span>
+          </span>
+          <Icons name="arrow-right" size={13} class="text-gh-muted" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="quicklink-people"
+          onclick={() => onNavigate?.('/people')}
+          class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-gh-subtle"
+        >
+          <span class="flex items-center gap-2">
+            <Icons name="people" size={14} class="text-gh-muted" />
+            <span>
+              <span class="block font-semibold text-gh-fg">People</span>
+              <span class="block text-[11px] text-gh-muted">User directory &amp; admin roles</span>
+            </span>
+          </span>
+          <Icons name="arrow-right" size={13} class="text-gh-muted" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="quicklink-account-settings"
+          onclick={() => onNavigate?.('/settings')}
+          class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-gh-subtle"
+        >
+          <span class="flex items-center gap-2">
+            <Icons name="key" size={14} class="text-gh-muted" />
+            <span>
+              <span class="block font-semibold text-gh-fg">Account, SSH Keys &amp; PATs</span>
+              <span class="block text-[11px] text-gh-muted">Personal profile, SSH keys &amp; vsp_ PATs</span>
+            </span>
+          </span>
+          <Icons name="arrow-right" size={13} class="text-gh-muted" />
+        </button>
+      </div>
+    </div>
   </aside>
 
-  <!-- Right Settings Sections -->
-  <div class="space-y-6 lg:col-span-9">
-    <!-- Section 1: Create Repository -->
-    <section id="settings-create-repo" class="gh-box scroll-mt-32 overflow-hidden">
-      <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <div>
-          <h2 class="text-sm font-semibold text-gh-fg">Create Repository</h2>
-          <p class="text-xs text-gh-muted">Initializes an isolated bare Git + non-colocated Jujutsu (<code class="font-mono">jj</code>) repository on the server</p>
-        </div>
+  <!-- Right Main Settings Content -->
+  <div class="min-w-0 space-y-6">
+    {#if !selectedRepo}
+      <div class="gh-empty text-xs text-gh-muted">
+        Select a repository to configure its settings.
       </div>
 
-      <form onsubmit={handleCreateRepo} class="space-y-3 p-4 text-xs" data-testid="create-repo-form">
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <!-- Section 1: General + Danger Zone -->
+    {:else if activeSection === 'general'}
+      {@const fullSlug = `${selectedRepo.owner_slug}/${selectedRepo.name}`}
+      <section id="settings-general" class="gh-box overflow-hidden" data-testid="repo-general-settings">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
           <div>
-            <label for="new-repo-owner" class="block font-semibold text-gh-fg">Owner / Org Slug</label>
-            <input
-              id="new-repo-owner"
-              data-testid="create-repo-owner"
-              required
-              bind:value={newOwnerSlug}
-              class="gh-input mt-1 w-full font-mono"
-            />
+            <h2 class="text-sm font-semibold text-gh-fg">General</h2>
+            <p class="text-xs text-gh-muted">
+              Update repository description, visibility, and default branch for <code class="font-mono">{fullSlug}</code>.
+            </p>
           </div>
-          <div>
-            <label for="new-repo-name" class="block font-semibold text-gh-fg">Repository Name</label>
-            <input
-              id="new-repo-name"
-              data-testid="create-repo-name"
-              required
-              bind:value={newRepoName}
-              placeholder="core"
-              class="gh-input mt-1 w-full font-mono"
-            />
-          </div>
+          <span class="gh-pill capitalize">{selectedRepo.visibility}</span>
         </div>
-        <div>
-          <label for="new-repo-desc" class="block font-semibold text-gh-fg">Description <span class="font-normal text-gh-muted">(optional)</span></label>
-          <input
-            id="new-repo-desc"
-            type="text"
-            bind:value={newRepoDesc}
-            placeholder="AI-native service repository…"
-            class="gh-input mt-1 w-full"
-          />
-        </div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label for="new-repo-vis" class="block font-semibold text-gh-fg">Visibility</label>
-            <select
-              id="new-repo-vis"
-              bind:value={newRepoVisibility}
-              aria-label="Repository visibility"
-              class="gh-input mt-1 w-full"
-            >
-              <option value="private">private</option>
-              <option value="internal">internal</option>
-              <option value="public">public</option>
-            </select>
-          </div>
-          <div>
-            <label for="new-repo-branch" class="block font-semibold text-gh-fg">Default Branch</label>
-            <input
-              id="new-repo-branch"
-              type="text"
-              bind:value={newDefaultBranch}
-              placeholder="main"
-              aria-label="Default branch"
-              class="gh-input mt-1 w-full font-mono"
-            />
-          </div>
-        </div>
-        <div class="border-t border-gh-border-muted pt-3">
-          <button
-            type="submit"
-            disabled={creatingRepo || !newRepoName.trim()}
-            data-testid="create-repo-submit"
-            class="gh-btn-primary"
-          >
-            <Icons name="plus" size={14} />
-            <span>{creatingRepo ? 'Initializing…' : 'Create repository'}</span>
-          </button>
-        </div>
-      </form>
-    </section>
 
-    <!-- Section 2: Upstream Git Mirror (Full G7 Fields + Bidirectional Push) -->
-    <section id="settings-mirror" class="gh-box scroll-mt-32 overflow-hidden" data-testid="mirror-panel">
-      <div class="gh-box-header flex items-center justify-between gap-2 px-4 py-3">
-        <h2 class="text-sm font-semibold text-gh-fg">Upstream Git Mirror &amp; Bidirectional Bridge</h2>
-        {#if selectedRepo}
+        <form onsubmit={handleSaveGeneral} class="space-y-4 p-4 text-xs" data-testid="repo-general-form">
+          <div>
+            <label for="repo-desc-input" class="block font-semibold text-gh-fg">Description</label>
+            <textarea
+              id="repo-desc-input"
+              rows="2"
+              bind:value={editDescription}
+              data-testid="repo-description-input"
+              placeholder="Short description of this repository…"
+              class="gh-input mt-1 w-full"
+            ></textarea>
+          </div>
+
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label for="repo-vis-select" class="block font-semibold text-gh-fg">Visibility</label>
+              <select
+                id="repo-vis-select"
+                bind:value={editVisibility}
+                data-testid="repo-visibility-select"
+                class="gh-input mt-1 w-full"
+              >
+                <option value="private">Private — only collaborators &amp; org teams</option>
+                <option value="internal">Internal — visible to authenticated users</option>
+                <option value="public">Public — visible to everyone</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="repo-default-branch" class="block font-semibold text-gh-fg">Default Branch</label>
+              {#if branches.length > 0}
+                <select
+                  id="repo-default-branch"
+                  bind:value={editDefaultBranch}
+                  data-testid="repo-default-branch-select"
+                  class="gh-input mt-1 w-full font-mono"
+                >
+                  {#if !branches.some((b) => b.name === editDefaultBranch)}
+                    <option value={editDefaultBranch}>{editDefaultBranch}</option>
+                  {/if}
+                  {#each branches as br (br.name)}
+                    <option value={br.name}>{br.name}{br.is_default ? ' (current default)' : ''}</option>
+                  {/each}
+                </select>
+              {:else}
+                <input
+                  id="repo-default-branch"
+                  type="text"
+                  bind:value={editDefaultBranch}
+                  placeholder="main"
+                  class="gh-input mt-1 w-full font-mono"
+                />
+              {/if}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 rounded-md border border-gh-border-muted bg-gh-subtle/60 p-3 font-mono text-[11px] text-gh-muted sm:grid-cols-4">
+            <div>
+              <span class="block text-[10px] uppercase">Repo ID</span>
+              <span class="text-gh-fg">{shortID(selectedRepo.id, 12)}</span>
+            </div>
+            <div>
+              <span class="block text-[10px] uppercase">HEAD SHA</span>
+              <span class="text-gh-fg">{shortID(selectedRepo.head_commit_sha, 10)}</span>
+            </div>
+            <div>
+              <span class="block text-[10px] uppercase">Created</span>
+              <span class="text-gh-fg">{formatUTC(selectedRepo.created_at).slice(0, 10)}</span>
+            </div>
+            <div>
+              <span class="block text-[10px] uppercase">Updated</span>
+              <span class="text-gh-fg">{formatUTC(selectedRepo.updated_at).slice(0, 10)}</span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gh-border-muted pt-3">
+            <span class="text-[11px] text-gh-muted">
+              Looking for HITL gates, PathGuard rules, or <code class="font-mono">vsc_</code> tokens?
+              <button
+                type="button"
+                onclick={() => onNavigate?.(repoTabPath(selectedRepo.owner_slug, selectedRepo.name, 'security'))}
+                class="font-medium text-gh-accent hover:underline"
+              >
+                Open Security tab →
+              </button>
+            </span>
+            <button
+              type="submit"
+              disabled={savingGeneral}
+              data-testid="repo-general-save-btn"
+              class="gh-btn-primary"
+            >
+              {savingGeneral ? 'Saving…' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Danger Zone: Archive & Delete -->
+      <section
+        id="settings-danger"
+        class="gh-box overflow-hidden border-gh-danger-border"
+        data-testid="repo-danger-zone"
+      >
+        <div class="gh-box-header bg-gh-danger-subtle/60 px-4 py-3">
+          <h2 class="text-sm font-semibold text-gh-danger">Danger Zone</h2>
+        </div>
+        <div class="divide-y divide-gh-border-muted p-4 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-4">
+            <div>
+              <div class="font-semibold text-gh-fg">
+                {selectedRepo.is_archived ? 'Unarchive this repository' : 'Archive this repository'}
+              </div>
+              <p class="mt-0.5 text-gh-muted">
+                Mark <code class="font-mono text-gh-fg">{fullSlug}</code> as read-only to prevent further mutations while preserving audit history.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="toggle-archive-repo-btn"
+              disabled={togglingArchive}
+              onclick={handleToggleArchive}
+              class="gh-btn"
+            >
+              <Icons name="archive" size={13} />
+              <span>{togglingArchive ? 'Saving…' : selectedRepo.is_archived ? 'Unarchive Repository' : 'Archive Repository'}</span>
+            </button>
+          </div>
+
+          <div class="space-y-3 pt-4">
+            <div>
+              <div class="font-semibold text-gh-danger">Delete this repository</div>
+              <p class="mt-0.5 text-gh-muted">
+                Permanently deletes <code class="font-mono text-gh-fg">{fullSlug}</code> and its metadata. Type
+                <code class="font-mono font-semibold text-gh-fg">{fullSlug}</code> below to confirm.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                bind:value={deleteConfirmSlug}
+                data-testid="delete-repo-confirm-input"
+                placeholder={fullSlug}
+                class="gh-input min-w-[220px] flex-1 font-mono"
+              />
+              <button
+                type="button"
+                data-testid="delete-repo-btn"
+                disabled={deletingRepo || deleteConfirmSlug.trim() !== fullSlug}
+                onclick={handleDeleteRepository}
+                class="gh-btn-danger-solid"
+              >
+                <Icons name="trash" size={13} />
+                <span>{deletingRepo ? 'Deleting…' : 'Delete Repository'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    <!-- Section 2: Collaborators & Teams -->
+    {:else if activeSection === 'access'}
+      <section id="settings-access" class="gh-box overflow-hidden" data-testid="repo-access-section">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <div>
+            <h2 class="text-sm font-semibold text-gh-fg">Collaborators &amp; Teams</h2>
+            <p class="text-xs text-gh-muted">
+              Manage fine-grained RBAC permissions (<code class="font-mono">read · triage · write · maintain · admin</code>) for this repository.
+            </p>
+          </div>
+          {#if loadingAccess}
+            <span class="font-mono text-[11px] text-gh-muted">Loading…</span>
+          {/if}
+        </div>
+
+        <div class="grid grid-cols-1 gap-6 p-4 text-xs xl:grid-cols-2">
+          <!-- Direct Collaborators -->
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="flex items-center gap-1.5 font-semibold text-gh-fg">
+                <Icons name="people" size={14} class="text-gh-muted" />
+                <span>Direct Collaborators</span>
+                <span class="gh-counter">{repoCollabs.length}</span>
+              </span>
+              {#if onNavigate}
+                <button type="button" onclick={() => onNavigate?.('/people')} class="text-[11px] text-gh-accent hover:underline">
+                  People directory →
+                </button>
+              {/if}
+            </div>
+
+            <form onsubmit={handleUpsertCollab} class="flex flex-wrap items-center gap-2" data-testid="add-collab-form">
+              {#if users.length > 0}
+                <select bind:value={collabUserId} aria-label="Select collaborator user" class="gh-input min-w-[160px] flex-1">
+                  <option value="">Select user…</option>
+                  {#each users as u (u.id)}
+                    <option value={u.id}>@{u.username} ({u.display_name || u.role})</option>
+                  {/each}
+                </select>
+              {:else}
+                <input bind:value={collabUserId} placeholder="user_id (UUIDv7)" class="gh-input min-w-[160px] flex-1 font-mono" />
+              {/if}
+              <select bind:value={collabPerm} aria-label="Collaborator permission" class="gh-input">
+                <option value="read">read</option>
+                <option value="triage">triage</option>
+                <option value="write">write</option>
+                <option value="maintain">maintain</option>
+                <option value="admin">admin</option>
+              </select>
+              <button type="submit" disabled={accessBusy || !collabUserId.trim()} class="gh-btn-primary">
+                <Icons name="plus" size={12} />
+                <span>Grant</span>
+              </button>
+            </form>
+
+            <div class="divide-y divide-gh-border-muted rounded-md border border-gh-border">
+              {#if repoCollabs.length === 0}
+                <div class="p-4 text-center text-gh-muted">No direct collaborators assigned yet.</div>
+              {:else}
+                {#each repoCollabs as col (col.user_id)}
+                  {@const matchedUser = users.find((u) => u.id === col.user_id)}
+                  <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 hover:bg-gh-subtle/50">
+                    <div class="flex min-w-0 items-center gap-2.5">
+                      <span class="gh-avatar gh-avatar-sm">{userInitials(matchedUser)}</span>
+                      <div class="min-w-0">
+                        {#if matchedUser && onNavigate}
+                          <button
+                            type="button"
+                            onclick={() => onNavigate?.(`/people/${encodeURIComponent(matchedUser.username)}`)}
+                            class="truncate font-semibold text-gh-fg hover:text-gh-accent hover:underline"
+                          >
+                            {matchedUser.display_name || matchedUser.username}
+                          </button>
+                          <div class="font-mono text-[10px] text-gh-muted">@{matchedUser.username}</div>
+                        {:else}
+                          <span class="font-mono font-semibold text-gh-fg">
+                            {matchedUser ? `@${matchedUser.username}` : shortID(col.user_id, 12)}
+                          </span>
+                        {/if}
+                      </div>
+                    </div>
+
+                    <div class="flex items-center gap-1.5">
+                      <select
+                        value={col.permission}
+                        disabled={accessBusy}
+                        aria-label="Permission for {matchedUser?.username ?? col.user_id}"
+                        onchange={(e) =>
+                          handleChangeCollabPerm(col.user_id, (e.currentTarget as HTMLSelectElement).value as RepoPermission)}
+                        class="gh-input py-0.5 font-mono text-[11px]"
+                      >
+                        <option value="read">read</option>
+                        <option value="triage">triage</option>
+                        <option value="write">write</option>
+                        <option value="maintain">maintain</option>
+                        <option value="admin">admin</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={accessBusy}
+                        onclick={() => handleRemoveCollab(col.user_id)}
+                        class="gh-btn-danger px-2 py-0.5 text-[11px]"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          </div>
+
+          <!-- Organization Teams -->
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="flex items-center gap-1.5 font-semibold text-gh-fg">
+                <Icons name="team" size={14} class="text-gh-done" />
+                <span>Team Access</span>
+                <span class="gh-counter">{repoTeams.length}</span>
+              </span>
+              {#if onNavigate}
+                <button
+                  type="button"
+                  onclick={() =>
+                    onNavigate?.(
+                      selectedRepo?.org_id
+                        ? `/orgs/${encodeURIComponent(selectedRepo.owner_slug)}/teams`
+                        : '/orgs'
+                    )}
+                  class="text-[11px] text-gh-accent hover:underline"
+                >
+                  Manage org teams →
+                </button>
+              {/if}
+            </div>
+
+            <form onsubmit={handleUpsertRepoTeam} class="flex flex-wrap items-center gap-2" data-testid="add-repo-team-form">
+              {#if availableTeams.length > 0}
+                <select bind:value={repoTeamId} aria-label="Select organization team" class="gh-input min-w-[160px] flex-1">
+                  <option value="">Select team…</option>
+                  {#each availableTeams as tm (tm.team_id)}
+                    <option value={tm.team_id}>{tm.org_slug}/{tm.slug} ({tm.name})</option>
+                  {/each}
+                </select>
+              {:else}
+                <input bind:value={repoTeamId} placeholder="team_id (UUIDv7)" class="gh-input min-w-[160px] flex-1 font-mono" />
+              {/if}
+              <select bind:value={repoTeamPerm} aria-label="Team permission" class="gh-input">
+                <option value="read">read</option>
+                <option value="triage">triage</option>
+                <option value="write">write</option>
+                <option value="maintain">maintain</option>
+                <option value="admin">admin</option>
+              </select>
+              <button type="submit" disabled={accessBusy || !repoTeamId.trim()} class="gh-btn-primary">
+                <Icons name="plus" size={12} />
+                <span>Grant</span>
+              </button>
+            </form>
+
+            <div class="divide-y divide-gh-border-muted rounded-md border border-gh-border">
+              {#if repoTeams.length === 0}
+                <div class="p-4 text-center text-gh-muted">No organization teams assigned to this repository.</div>
+              {:else}
+                {#each repoTeams as rt (rt.team_id)}
+                  {@const matchedTeam = availableTeams.find((t) => t.team_id === rt.team_id)}
+                  <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 hover:bg-gh-subtle/50">
+                    <div class="min-w-0">
+                      <div class="font-semibold text-gh-fg">
+                        {matchedTeam ? matchedTeam.name || matchedTeam.slug : shortID(rt.team_id, 12)}
+                      </div>
+                      {#if matchedTeam}
+                        <div class="font-mono text-[10px] text-gh-muted">{matchedTeam.org_slug}/{matchedTeam.slug}</div>
+                      {/if}
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      <select
+                        value={rt.permission}
+                        disabled={accessBusy}
+                        aria-label="Permission for team {matchedTeam?.slug ?? rt.team_id}"
+                        onchange={(e) =>
+                          handleChangeRepoTeamPerm(rt.team_id, (e.currentTarget as HTMLSelectElement).value as RepoPermission)}
+                        class="gh-input py-0.5 font-mono text-[11px]"
+                      >
+                        <option value="read">read</option>
+                        <option value="triage">triage</option>
+                        <option value="write">write</option>
+                        <option value="maintain">maintain</option>
+                        <option value="admin">admin</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={accessBusy}
+                        onclick={() => handleRemoveRepoTeam(rt.team_id)}
+                        class="gh-btn-danger px-2 py-0.5 text-[11px]"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          </div>
+        </div>
+      </section>
+
+    <!-- Section 3: Upstream Git Mirror & Bidirectional Bridge -->
+    {:else if activeSection === 'mirror'}
+      <section id="settings-mirror" class="gh-box overflow-hidden" data-testid="mirror-panel">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <div>
+            <h2 class="text-sm font-semibold text-gh-fg">Upstream Git Mirror &amp; Bidirectional Bridge</h2>
+            <p class="text-xs text-gh-muted">
+              Pull-mirror an upstream forge into <code class="font-mono">refs/mirrors/upstream/*</code> and optionally push trunk or sync ChangeStack PRs upstream.
+            </p>
+          </div>
           <span class="gh-label border uppercase {statusBadgeClasses(selectedRepo.mirror_last_status ?? 'never')}">
             {selectedRepo.mirror_last_status ?? 'never'}
           </span>
-        {/if}
-      </div>
+        </div>
 
-      <div class="p-4 text-xs">
-        {#if !selectedRepo}
-          <p class="text-gh-muted">Select a repository in the header to configure or trigger upstream mirror sync.</p>
-        {:else}
-          <form onsubmit={handleSaveMirror} class="space-y-3">
+        <div class="p-4 text-xs">
+          <form onsubmit={handleSaveMirror} class="space-y-3.5">
             <div class="flex flex-wrap items-center gap-5">
               <label class="flex items-center gap-2 font-medium text-gh-fg">
                 <input
@@ -814,608 +1232,219 @@
               </div>
             {/if}
           </form>
-        {/if}
-      </div>
-    </section>
+        </div>
+      </section>
 
-    <!-- Section 3: Complete Repository Security & HITL Policy -->
-    <section id="settings-policy" class="gh-box scroll-mt-32 overflow-hidden">
-      <div class="gh-box-header px-4 py-3">
-        <h2 class="text-sm font-semibold text-gh-fg">Repository Security &amp; HITL Policy</h2>
-      </div>
+    <!-- Section 4: Outbound Webhooks & Delivery Inspector -->
+    {:else if activeSection === 'webhooks'}
+      <section id="settings-webhooks" class="gh-box overflow-hidden" data-testid="repo-webhooks-section">
+        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <div>
+            <h2 class="text-sm font-semibold text-gh-fg">Outbound Webhooks</h2>
+            <p class="text-xs text-gh-muted">
+              HMAC-SHA256 signed event notifications with delivery logs and one-click redelivery.
+            </p>
+          </div>
+          <span class="gh-counter">{webhooks.length}</span>
+        </div>
 
-      <div class="p-4 text-xs">
-        {#if !selectedRepo}
-          <p class="text-gh-muted">Select a repository to manage Author/Approver, Plan Gate, and Zero-Trust path rules.</p>
-        {:else}
-          <form onsubmit={handleSavePolicy} class="space-y-4" data-testid="repo-policy-form">
-            <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={requirePlanGate} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">require_plan_gate</strong>
-                  <span class="block text-gh-muted">Require HITL-1 Plan approval before unlocking write scopes</span>
-                </span>
-              </label>
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={requireVerification} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">require_verification</strong>
-                  <span class="block text-gh-muted">Require passed VerificationBundle bound to head tree_sha before merge</span>
-                </span>
-              </label>
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={allowOperatorApprove} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">allow_operator_approve_agent</strong>
-                  <span class="block text-gh-muted">Allow human operator to approve changes authored by their agent</span>
-                </span>
-              </label>
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={allowHumanSelfApprove} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">allow_human_self_approve</strong>
-                  <span class="block text-gh-muted">Permit human operators to self-approve directly authored commits</span>
-                </span>
-              </label>
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={requireUntaint} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">require_hitl_untaint_before_write</strong>
-                  <span class="block text-gh-muted">Force human review &amp; untaint before tainted tokens resume writes</span>
-                </span>
-              </label>
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={allowCleanAgentsMD} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">allow_clean_agents_md_edit</strong>
-                  <span class="block text-gh-muted">Allow clean agent sessions to propose edits to AGENTS.md</span>
-                </span>
-              </label>
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={requireAttestationOnMerge} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">require_attestation_on_merge</strong>
-                  <span class="block text-gh-muted">Require valid Ed25519 in-toto DSSE attestation on verification bundles</span>
-                </span>
-              </label>
-              <label class="flex items-start gap-2.5">
-                <input type="checkbox" bind:checked={requireCodeOwners} class="mt-0.5 h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-                <span>
-                  <strong class="font-mono text-gh-fg">require_codeowners</strong>
-                  <span class="block text-gh-muted">Require approval from matched CODEOWNERS reviewers before merge</span>
-                </span>
-              </label>
-            </div>
-
-            <div class="grid grid-cols-1 gap-3 border-t border-gh-border-muted pt-3 sm:grid-cols-2">
+        <div class="space-y-5 p-4 text-xs">
+          <!-- Create Webhook Form -->
+          <form onsubmit={handleCreateWebhook} class="space-y-3 rounded-md border border-gh-border bg-gh-subtle/40 p-3.5" data-testid="create-webhook-form">
+            <div class="font-semibold text-gh-fg">Add Outbound Webhook</div>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label for="pol-secret-scan" class="block font-semibold text-gh-fg">secret_scan_push_enabled</label>
-                <select id="pol-secret-scan" bind:value={secretScanPushMode} class="gh-input mt-1 w-full">
-                  <option value="default">Inherit server default</option>
-                  <option value="enabled">Enabled (block leaked secrets on push)</option>
-                  <option value="disabled">Disabled</option>
-                </select>
+                <label for="hook-url" class="block font-medium text-gh-fg">Payload URL</label>
+                <input
+                  id="hook-url"
+                  type="url"
+                  required
+                  bind:value={newHookURL}
+                  placeholder="https://ci.example.com/verset-webhook"
+                  class="gh-input mt-1 w-full font-mono"
+                />
               </div>
               <div>
-                <label for="pol-debounce" class="block font-semibold text-gh-fg">debounce_window_sec</label>
-                <input id="pol-debounce" type="number" min="0" bind:value={debounceWindowSec} class="gh-input mt-1 w-full font-mono" />
+                <label for="hook-secret" class="block font-medium text-gh-fg">HMAC Secret (optional)</label>
+                <input
+                  id="hook-secret"
+                  type="password"
+                  bind:value={newHookSecret}
+                  placeholder="whsec_…"
+                  class="gh-input mt-1 w-full font-mono"
+                />
               </div>
             </div>
 
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label for="pol-protected-br" class="block font-semibold text-gh-fg">protected_branches</label>
-                <textarea
-                  id="pol-protected-br"
-                  rows="3"
-                  bind:value={protectedBranchesText}
-                  placeholder="main&#10;release/*"
-                  class="gh-input mt-1 w-full font-mono"
-                ></textarea>
-              </div>
-              <div>
-                <label for="pol-sensitive-globs" class="block font-semibold text-gh-fg">sensitive_path_globs</label>
-                <textarea
-                  id="pol-sensitive-globs"
-                  rows="3"
-                  bind:value={sensitivePathGlobsText}
-                  placeholder="internal/auth/**&#10;.github/workflows/**"
-                  class="gh-input mt-1 w-full font-mono"
-                ></textarea>
-              </div>
-              <div>
-                <label for="pol-read-deny" class="block font-semibold text-gh-fg">read_deny_path_globs</label>
-                <textarea
-                  id="pol-read-deny"
-                  rows="3"
-                  bind:value={readDenyPathGlobsText}
-                  placeholder=".env*&#10;secrets/**"
-                  class="gh-input mt-1 w-full font-mono"
-                ></textarea>
+            <div>
+              <div class="mb-1.5 font-medium text-gh-fg">Subscribed Events</div>
+              <div class="flex flex-wrap gap-1.5">
+                {#each WEBHOOK_EVENT_PRESETS as ev (ev)}
+                  <label
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors {newHookEvents.includes(ev)
+                      ? 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent'
+                      : 'border-gh-border bg-gh-canvas text-gh-muted hover:text-gh-fg'}"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={newHookEvents.includes(ev)}
+                      onchange={() => toggleHookEvent(ev)}
+                      class="h-3 w-3 rounded accent-gh-accent-emphasis"
+                    />
+                    <span>{ev}</span>
+                  </label>
+                {/each}
               </div>
             </div>
 
-            <div class="border-t border-gh-border-muted pt-3">
-              <button type="submit" disabled={savingPolicy} data-testid="save-policy-btn" class="gh-btn-primary">
-                {savingPolicy ? 'Saving…' : 'Update Policy'}
+            <div class="pt-1">
+              <button type="submit" disabled={creatingHook || !newHookURL.trim()} class="gh-btn-primary">
+                <Icons name="plus" size={13} />
+                <span>{creatingHook ? 'Adding…' : 'Add Webhook'}</span>
               </button>
             </div>
           </form>
-        {/if}
-      </div>
-    </section>
 
-    <!-- Section 4: Zero-Trust vsc_ Capability Tokens -->
-    <div id="settings-tokens" class="scroll-mt-32 space-y-6" data-testid="tokens-panel">
-      <section class="gh-box overflow-hidden">
-        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <div>
-            <h3 class="text-sm font-semibold text-gh-fg">
-              Mint Scoped <code class="font-mono text-gh-accent">vsc_</code> Capability Token
-            </h3>
-            <p class="text-xs text-gh-muted">Human-Only · Short-lived tokens bound to operator × agent × repo with path globs, branch guards, cost ceilings &amp; sticky taint</p>
-          </div>
-        </div>
+          <!-- Webhooks List -->
+          <div class="divide-y divide-gh-border-muted rounded-md border border-gh-border">
+            {#if webhooks.length === 0}
+              <div class="p-6 text-center text-gh-muted">No outbound webhooks configured for this repository.</div>
+            {:else}
+              {#each webhooks as wh (wh.webhook_id)}
+                <div class="p-3.5" data-testid="webhook-row-{wh.webhook_id}">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <code class="truncate font-mono font-semibold text-gh-fg">{wh.url}</code>
+                        <span class="gh-label border uppercase {statusBadgeClasses(wh.is_active ? 'active' : 'disabled')}">
+                          {wh.is_active ? 'active' : 'paused'}
+                        </span>
+                      </div>
+                      <div class="mt-1.5 flex flex-wrap items-center gap-1">
+                        {#each wh.events ?? [] as ev (ev)}
+                          <span class="rounded border border-gh-border bg-gh-subtle px-1.5 py-0 font-mono text-[10px] text-gh-muted">
+                            {ev}
+                          </span>
+                        {/each}
+                      </div>
+                    </div>
 
-        <div class="p-4 text-xs">
-          {#if !selectedRepo}
-            <p class="text-gh-muted">Select a repository first.</p>
-          {:else}
-            <form onsubmit={handleMintToken} class="space-y-3" data-testid="mint-token-form">
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label for="mint-agent-select" class="block font-semibold text-gh-fg">Agent Identity</label>
-                  <select
-                    id="mint-agent-select"
-                    bind:value={mintAgentId}
-                    data-testid="mint-token-agent-select"
-                    class="gh-input mt-1 w-full"
-                  >
-                    {#if agents.length === 0}
-                      <option value="">No registered agents</option>
-                    {:else}
-                      {#each agents as ag (ag.id)}
-                        <option value={ag.id}>{ag.slug} ({ag.agent_kind})</option>
-                      {/each}
-                    {/if}
-                  </select>
-                </div>
-                <div>
-                  <label for="mint-intent-select" class="block font-semibold text-gh-fg">Optional Intent Binding</label>
-                  <select
-                    id="mint-intent-select"
-                    bind:value={mintIntentId}
-                    data-testid="mint-token-intent-select"
-                    class="gh-input mt-1 w-full"
-                  >
-                    <option value="">Repo-wide (no intent)</option>
-                    {#each intents as intent (intent.id)}
-                      <option value={intent.id}>#{intent.sequence_no} {intent.title}</option>
-                    {/each}
-                  </select>
-                </div>
-                <div>
-                  <label for="mint-label" class="block font-semibold text-gh-fg">Label (optional)</label>
-                  <input id="mint-label" bind:value={mintLabel} placeholder="nightly-refactor" class="gh-input mt-1 w-full" />
-                </div>
-              </div>
-
-              <div>
-                <div class="font-semibold text-gh-fg">Capability Scopes</div>
-                <div class="mt-1.5 flex flex-wrap gap-1.5">
-                  {#each ALL_SCOPES as scope (scope)}
-                    <label
-                      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors {mintScopes.includes(scope)
-                        ? 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent'
-                        : 'border-gh-border bg-gh-subtle text-gh-muted hover:text-gh-fg'}"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={mintScopes.includes(scope)}
-                        onchange={() => toggleScope(scope)}
-                        class="h-3 w-3 rounded accent-gh-accent-emphasis"
-                      />
-                      <span>{scope}</span>
-                    </label>
-                  {/each}
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label for="mint-path-globs" class="block font-semibold text-gh-fg">Allowed write_path_globs</label>
-                  <textarea
-                    id="mint-path-globs"
-                    rows="2"
-                    bind:value={mintPathGlobs}
-                    data-testid="mint-token-globs"
-                    class="gh-input mt-1 w-full font-mono"
-                  ></textarea>
-                </div>
-                <div>
-                  <label for="mint-deny-globs" class="block font-semibold text-gh-fg">deny_path_globs</label>
-                  <textarea
-                    id="mint-deny-globs"
-                    rows="2"
-                    bind:value={mintDenyPathGlobs}
-                    placeholder="secrets/**&#10;.github/**"
-                    class="gh-input mt-1 w-full font-mono"
-                  ></textarea>
-                </div>
-                <div>
-                  <label for="mint-branches" class="block font-semibold text-gh-fg">allowed_branches</label>
-                  <textarea
-                    id="mint-branches"
-                    rows="2"
-                    bind:value={mintAllowedBranches}
-                    placeholder="agent/*&#10;feature/*"
-                    class="gh-input mt-1 w-full font-mono"
-                  ></textarea>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                <div>
-                  <label for="mint-ttl" class="block text-[11px] font-medium text-gh-muted">TTL (sec)</label>
-                  <input id="mint-ttl" type="number" min="60" bind:value={mintTTLSeconds} class="gh-input mt-1 w-full font-mono" />
-                </div>
-                <div>
-                  <label for="mint-budget" class="block text-[11px] font-medium text-gh-muted">Max Tokens</label>
-                  <input id="mint-budget" type="number" min="1000" bind:value={mintMaxTokens} class="gh-input mt-1 w-full font-mono" />
-                </div>
-                <div>
-                  <label for="mint-cost" class="block text-[11px] font-medium text-gh-muted">Max Cost USD</label>
-                  <input id="mint-cost" type="number" step="0.01" min="0" bind:value={mintMaxCostUSD} placeholder="5.00" class="gh-input mt-1 w-full font-mono" />
-                </div>
-                <div>
-                  <label for="mint-runs" class="block text-[11px] font-medium text-gh-muted">Verify Runs</label>
-                  <input id="mint-runs" type="number" min="1" bind:value={mintMaxVerifyRuns} class="gh-input mt-1 w-full font-mono" />
-                </div>
-                <div>
-                  <label for="mint-sandboxes" class="block text-[11px] font-medium text-gh-muted">Max Sandboxes</label>
-                  <input id="mint-sandboxes" type="number" min="1" bind:value={mintMaxConcurrentSandboxes} class="gh-input mt-1 w-full font-mono" />
-                </div>
-              </div>
-
-              <div class="border-t border-gh-border-muted pt-3">
-                <button
-                  type="submit"
-                  disabled={mintingToken || !mintAgentId}
-                  data-testid="mint-token-submit"
-                  class="gh-btn-primary"
-                >
-                  <Icons name="key" size={14} />
-                  <span>{mintingToken ? 'Minting…' : 'Generate vsc_ capability token'}</span>
-                </button>
-              </div>
-            </form>
-
-            {#if mintedSecret}
-              <div class="mt-4 rounded-md border border-gh-success-border bg-gh-success-subtle p-3 text-xs" data-testid="minted-token-secret">
-                <div class="font-semibold text-gh-success">
-                  Make sure to copy your new capability token now — you won't be able to see it again.
-                </div>
-                <div class="mt-2 flex items-center gap-2">
-                  <code class="flex-1 overflow-x-auto rounded border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-[11px] text-[#3fb950]">
-                    {mintedSecret.plaintext_token}
-                  </code>
-                  <button
-                    type="button"
-                    onclick={() => copyToken(mintedSecret!.plaintext_token, 'vsc_ token')}
-                    class="gh-btn-primary"
-                  >
-                    <Icons name="copy" size={13} />
-                    <span>Copy</span>
-                  </button>
-                </div>
-              </div>
-            {/if}
-          {/if}
-        </div>
-      </section>
-
-      <!-- Issued Capability Tokens List -->
-      <section class="gh-box overflow-hidden">
-        <div class="gh-box-header flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <div class="flex items-center gap-2 text-sm font-semibold text-gh-fg">
-            <span>Repository Capability Tokens</span>
-            <span class="gh-counter">{tokens.length}</span>
-          </div>
-          <span class="text-xs text-gh-muted">Zero-trust sticky taint &amp; path_globs enforcement</span>
-        </div>
-
-        <div class="divide-y divide-gh-border-muted" data-testid="tokens-table">
-          {#if tokens.length === 0}
-            <div class="p-6 text-center text-xs text-gh-muted">
-              No capability tokens issued for this repository.
-            </div>
-          {:else}
-            {#each tokens as tok (tok.id)}
-              <div class="p-4 text-xs" data-testid="token-row-{tok.id}">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <Icons name="key" size={14} class="text-gh-muted" />
-                    <code class="font-mono font-semibold text-gh-fg">{tok.token_hint}</code>
-                    <span data-testid="token-taint-badge" class="gh-label border uppercase {statusBadgeClasses(tok.taint_state)}">
-                      {tok.taint_state}
-                    </span>
-                    {#if tok.revoked_at}
-                      <span class="gh-label border border-gh-danger-border bg-gh-danger-subtle uppercase text-gh-danger">
-                        revoked
-                      </span>
-                    {/if}
-                  </div>
-                  <span class="font-mono text-[11px] text-gh-muted">expires {formatUTC(tok.expires_at)}</span>
-                </div>
-
-                {#if tok.taint_reason}
-                  <p class="mt-2 rounded-md border border-gh-attention-border bg-gh-attention-subtle px-2.5 py-1.5 font-mono text-[11px] text-gh-attention">
-                    taint_reason: {tok.taint_reason}
-                  </p>
-                {/if}
-
-                <div class="mt-2.5 flex flex-wrap gap-1.5">
-                  {#each tok.scopes ?? [] as sc (sc)}
-                    <span class="rounded border border-gh-border bg-gh-subtle px-1.5 py-0.5 font-mono text-[10px] text-gh-fg">{sc}</span>
-                  {/each}
-                </div>
-
-                <div class="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-gh-muted">
-                  <span>write_path_globs:</span>
-                  {#each tok.write_path_globs ?? [] as g (g)}
-                    <code class="rounded border border-gh-accent-border bg-gh-accent-subtle px-1.5 py-0.5 text-gh-accent">{g}</code>
-                  {/each}
-                  {#if tok.deny_path_globs && tok.deny_path_globs.length > 0}
-                    <span class="ml-2">deny:</span>
-                    {#each tok.deny_path_globs as dg (dg)}
-                      <code class="rounded border border-gh-danger-border bg-gh-danger-subtle px-1.5 py-0.5 text-gh-danger">{dg}</code>
-                    {/each}
-                  {/if}
-                </div>
-
-                {#if !tok.revoked_at}
-                  <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-gh-border-muted pt-2.5">
-                    {#if tok.taint_state !== 'clean'}
-                      <input
-                        type="text"
-                        bind:value={untaintReasons[tok.id]}
-                        placeholder="Untaint verification reason…"
-                        class="gh-input min-w-[200px] flex-1"
-                      />
+                    <div class="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        data-testid="untaint-token-btn"
-                        onclick={() => handleUntaint(tok.id)}
-                        class="gh-btn border-gh-attention-border bg-gh-attention-subtle text-gh-attention"
+                        onclick={() => inspectDeliveries(wh.webhook_id)}
+                        class="gh-btn py-0.5 text-[11px] {activeDeliveriesHookId === wh.webhook_id
+                          ? 'border-gh-accent-border bg-gh-accent-subtle text-gh-accent'
+                          : ''}"
                       >
-                        Untaint
+                        <Icons name="activity" size={12} />
+                        <span>Deliveries</span>
                       </button>
-                    {/if}
-                    <button
-                      type="button"
-                      data-testid="revoke-token-btn"
-                      onclick={() => handleRevoke(tok.id)}
-                      class="gh-btn-danger ml-auto"
-                    >
-                      Revoke
-                    </button>
+                      <button
+                        type="button"
+                        onclick={() => handleToggleWebhook(wh)}
+                        class="gh-btn py-0.5 text-[11px]"
+                      >
+                        {wh.is_active ? 'Pause' : 'Resume'}
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => handleDeleteWebhook(wh.webhook_id)}
+                        class="gh-btn-danger py-0.5 text-[11px]"
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
-                {/if}
-              </div>
-            {/each}
-          {/if}
-        </div>
-      </section>
-    </div>
 
-    <!-- Section 5: Human Personal Access Tokens (vsp_) -->
-    <section id="settings-pats" class="gh-box scroll-mt-32 overflow-hidden" data-testid="human-pats-section">
-      <div class="gh-box-header flex items-center justify-between gap-2 px-4 py-3">
-        <div class="flex items-center gap-2 text-sm font-semibold text-gh-fg">
-          <Icons name="lock" size={15} class="text-gh-muted" />
-          <span>Human Personal Access Tokens (<code class="font-mono text-gh-accent">vsp_</code>)</span>
-          <span class="gh-counter">{pats.length}</span>
-        </div>
-        <span class="text-xs text-gh-muted">For CLI, Git HTTPS &amp; automation</span>
-      </div>
+                  <!-- Delivery Logs Drawer -->
+                  {#if activeDeliveriesHookId === wh.webhook_id}
+                    <div class="mt-3 rounded-md border border-gh-border-muted bg-gh-subtle/50 p-3" data-testid="webhook-deliveries-panel">
+                      <div class="mb-2 flex items-center justify-between text-[11px] font-semibold text-gh-fg">
+                        <span>Recent Deliveries ({deliveries.length})</span>
+                        {#if loadingDeliveries}
+                          <span class="font-mono font-normal text-gh-muted">Loading…</span>
+                        {/if}
+                      </div>
 
-      <div class="space-y-4 p-4 text-xs">
-        <form onsubmit={handleMintPAT} class="flex flex-wrap items-center gap-3" data-testid="mint-pat-form">
-          <div class="flex items-center gap-1.5">
-            <label for="pat-ttl-input" class="font-semibold text-gh-fg">TTL</label>
-            <input id="pat-ttl-input" bind:value={patTTL} placeholder="720h" class="gh-input w-28 font-mono" />
-          </div>
-          {#if selectedRepo}
-            <label class="inline-flex items-center gap-1.5">
-              <input type="checkbox" bind:checked={patRepoScoped} class="h-3.5 w-3.5 rounded accent-gh-accent-emphasis" />
-              <span>Scope to <code class="font-mono">{selectedRepo.owner_slug}/{selectedRepo.name}</code></span>
-            </label>
-          {/if}
-          <button type="submit" disabled={mintingPAT} class="gh-btn-primary">
-            <Icons name="plus" size={13} />
-            <span>{mintingPAT ? 'Minting…' : 'Generate vsp_ PAT'}</span>
-          </button>
-        </form>
-
-        {#if mintedPAT}
-          <div class="rounded-md border border-gh-success-border bg-gh-success-subtle p-3">
-            <div class="font-semibold text-gh-success">Copy your new Human PAT now — it will not be shown again:</div>
-            <div class="mt-2 flex items-center gap-2">
-              <code class="flex-1 overflow-x-auto rounded border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-[11px] text-[#3fb950]">
-                {mintedPAT.plaintext_token}
-              </code>
-              <button type="button" onclick={() => copyToken(mintedPAT!.plaintext_token, 'vsp_ PAT')} class="gh-btn-primary">
-                Copy
-              </button>
-            </div>
-          </div>
-        {/if}
-
-        {#if pats.length > 0}
-          <div class="divide-y divide-gh-border-muted rounded-md border border-gh-border">
-            {#each pats as pt (pt.id)}
-              <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                <div class="flex flex-wrap items-center gap-2">
-                  <code class="font-mono font-semibold text-gh-fg">{pt.token_hint}</code>
-                  <span class="font-mono text-[11px] text-gh-muted">expires {formatUTC(pt.expires_at)}</span>
-                  {#if pt.revoked_at}
-                    <span class="gh-label border border-gh-danger-border bg-gh-danger-subtle text-gh-danger">revoked</span>
+                      {#if !loadingDeliveries && deliveries.length === 0}
+                        <p class="text-[11px] text-gh-muted">No delivery attempts recorded yet.</p>
+                      {:else}
+                        <div class="divide-y divide-gh-border-muted rounded border border-gh-border bg-gh-canvas">
+                          {#each deliveries as del (del.delivery_id)}
+                            {@const isOk = del.status_code >= 200 && del.status_code < 300}
+                            <div class="space-y-1 p-2.5 text-[11px]">
+                              <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <span
+                                    class="gh-label border font-mono {isOk
+                                      ? 'border-gh-success-border bg-gh-success-subtle text-gh-success'
+                                      : 'border-gh-danger-border bg-gh-danger-subtle text-gh-danger'}"
+                                  >
+                                    HTTP {del.status_code || 'ERR'}
+                                  </span>
+                                  <code class="font-mono font-semibold text-gh-fg">{del.event_type}</code>
+                                  <span class="font-mono text-gh-muted">attempt #{del.attempt_count}</span>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                  <span class="font-mono text-[10px] text-gh-muted">{formatUTC(del.delivered_at || del.created_at)}</span>
+                                  <button
+                                    type="button"
+                                    data-testid="redeliver-btn-{del.delivery_id}"
+                                    disabled={redeliveringId === del.delivery_id}
+                                    onclick={() => handleRedeliver(wh.webhook_id, del.delivery_id)}
+                                    class="gh-btn px-2 py-0.5 text-[10px]"
+                                  >
+                                    <Icons name="sync" size={10} />
+                                    <span>{redeliveringId === del.delivery_id ? 'Sending…' : 'Redeliver'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                              {#if del.error_message}
+                                <div class="font-mono text-[10px] text-gh-danger">{del.error_message}</div>
+                              {:else if del.response_body}
+                                <pre class="max-h-20 overflow-auto rounded bg-gh-subtle p-1.5 font-mono text-[10px] text-gh-muted">{del.response_body}</pre>
+                              {/if}
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
-                {#if !pt.revoked_at}
-                  <button type="button" onclick={() => handleRevokePAT(pt.id)} class="gh-btn-danger py-0.5 text-[11px]">
-                    Revoke
-                  </button>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <p class="text-gh-muted">No active Human PATs found.</p>
-        {/if}
-      </div>
-    </section>
-
-    <!-- Section 6: Registered Agent Identities (Table + Active/Disabled Toggle + Create Form) -->
-    <section id="settings-agents" class="gh-box scroll-mt-32 overflow-hidden" data-testid="agents-section">
-      <div class="gh-box-header flex items-center justify-between gap-2 px-4 py-3">
-        <div class="flex items-center gap-2 text-sm font-semibold text-gh-fg">
-          <span>Registered Agent Identities</span>
-          <span class="gh-counter">{agents.length}</span>
-        </div>
-        <span class="text-xs text-gh-muted">Separates autonomous agent subject from accountable human operator</span>
-      </div>
-
-      {#if agents.length > 0}
-        <div class="overflow-x-auto border-b border-gh-border">
-          <table class="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr class="border-b border-gh-border bg-gh-subtle/60 text-[11px] font-semibold uppercase tracking-wide text-gh-muted">
-                <th class="px-4 py-2">Agent</th>
-                <th class="px-3 py-2">Kind / Runtime</th>
-                <th class="px-3 py-2">Default Model</th>
-                <th class="px-3 py-2">Status</th>
-                <th class="px-4 py-2 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gh-border-muted">
-              {#each agents as ag (ag.id)}
-                <tr class="hover:bg-gh-subtle/50" data-testid="agent-row-{ag.id}">
-                  <td class="px-4 py-2.5">
-                    <div class="font-semibold text-gh-fg">{ag.display_name}</div>
-                    <div class="font-mono text-[11px] text-gh-muted">{ag.slug}</div>
-                  </td>
-                  <td class="px-3 py-2.5 font-mono text-[11px] text-gh-fg">
-                    {ag.agent_kind} · {ag.runtime_family}
-                  </td>
-                  <td class="px-3 py-2.5 font-mono text-[11px] text-gh-muted">
-                    {ag.default_model || '—'}
-                  </td>
-                  <td class="px-3 py-2.5">
-                    <span class="gh-label border uppercase {statusBadgeClasses(ag.is_active ? 'active' : 'disabled')}">
-                      {ag.is_active ? 'active' : 'disabled'}
-                    </span>
-                  </td>
-                  <td class="px-4 py-2.5 text-right">
-                    <button
-                      type="button"
-                      data-testid="toggle-agent-active-{ag.id}"
-                      disabled={togglingAgentId === ag.id}
-                      onclick={() => handleToggleAgentActive(ag)}
-                      class={ag.is_active ? 'gh-btn-danger py-0.5 text-[11px]' : 'gh-btn-primary py-0.5 text-[11px]'}
-                    >
-                      {togglingAgentId === ag.id ? 'Updating…' : ag.is_active ? 'Disable' : 'Activate'}
-                    </button>
-                  </td>
-                </tr>
               {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-
-      <form onsubmit={handleCreateAgent} class="grid grid-cols-1 gap-3 p-4 text-xs sm:grid-cols-2" data-testid="create-agent-form">
-        <input required bind:value={newAgentSlug} data-testid="create-agent-slug" placeholder="claude-code-local" class="gh-input font-mono" />
-        <input required bind:value={newAgentDisplayName} data-testid="create-agent-name" placeholder="Claude Code Local" class="gh-input" />
-        <select bind:value={newAgentKind} aria-label="Agent kind" class="gh-input">
-          <option value="local_cli">local_cli</option>
-          <option value="ide_agent">ide_agent</option>
-          <option value="cloud_runner">cloud_runner</option>
-          <option value="review_bot">review_bot</option>
-        </select>
-        <input bind:value={newAgentRuntime} placeholder="claude-code" class="gh-input font-mono" />
-        <input bind:value={newAgentModel} placeholder="Optional default model (e.g. claude-sonnet-4)" class="gh-input font-mono sm:col-span-2" />
-        <div class="sm:col-span-2">
-          <button type="submit" disabled={creatingAgent} data-testid="create-agent-submit" class="gh-btn">
-            <Icons name="plus" size={13} class="text-gh-muted" />
-            <span>{creatingAgent ? 'Registering…' : 'Register Agent'}</span>
-          </button>
-        </div>
-      </form>
-    </section>
-
-    <!-- Section 7+: SSH Keys, Repo Collaborators & Teams, Orgs & Teams, Users, Outbound Webhooks -->
-    <GovernanceSettingsSection {selectedRepo} {currentUser} {onNotify} />
-
-    <!-- Section 8: Repository Archive & Danger Zone -->
-    {#if selectedRepo}
-      {@const fullSlug = `${selectedRepo.owner_slug}/${selectedRepo.name}`}
-      <section id="settings-danger" class="gh-box scroll-mt-32 overflow-hidden border-gh-danger-border" data-testid="repo-danger-zone">
-        <div class="gh-box-header bg-gh-danger-subtle/60 px-4 py-3">
-          <h2 class="text-sm font-semibold text-gh-danger">Archive &amp; Danger Zone</h2>
-        </div>
-        <div class="divide-y divide-gh-border-muted p-4 text-xs">
-          <div class="flex flex-wrap items-center justify-between gap-3 pb-4">
-            <div>
-              <div class="font-semibold text-gh-fg">
-                {selectedRepo.is_archived ? 'Unarchive this repository' : 'Archive this repository'}
-              </div>
-              <p class="mt-0.5 text-gh-muted">
-                Mark <code class="font-mono text-gh-fg">{fullSlug}</code> as read-only to prevent further mutations while preserving audit history.
-              </p>
-            </div>
-            <button
-              type="button"
-              data-testid="toggle-archive-repo-btn"
-              disabled={togglingArchive}
-              onclick={handleToggleArchive}
-              class="gh-btn"
-            >
-              <Icons name="archive" size={13} />
-              <span>{togglingArchive ? 'Saving…' : selectedRepo.is_archived ? 'Unarchive Repository' : 'Archive Repository'}</span>
-            </button>
-          </div>
-
-          <div class="space-y-3 pt-4">
-            <div>
-              <div class="font-semibold text-gh-danger">Delete this repository</div>
-              <p class="mt-0.5 text-gh-muted">
-                Permanently deletes <code class="font-mono text-gh-fg">{fullSlug}</code> and its metadata. Type <code class="font-mono font-semibold text-gh-fg">{fullSlug}</code> below to confirm.
-              </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                bind:value={deleteConfirmSlug}
-                data-testid="delete-repo-confirm-input"
-                placeholder={fullSlug}
-                class="gh-input min-w-[220px] flex-1 font-mono"
-              />
-              <button
-                type="button"
-                data-testid="delete-repo-btn"
-                disabled={deletingRepo || deleteConfirmSlug.trim() !== fullSlug}
-                onclick={handleDeleteRepository}
-                class="gh-btn-danger-solid"
-              >
-                <Icons name="trash" size={13} />
-                <span>{deletingRepo ? 'Deleting…' : 'Delete Repository'}</span>
-              </button>
-            </div>
+            {/if}
           </div>
         </div>
       </section>
     {/if}
   </div>
 </div>
+
+<style>
+  .settings-nav-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-radius: var(--gh-rounded-md);
+    padding: 7px 10px;
+    text-align: left;
+    font-weight: 500;
+    color: var(--fg-default);
+    border-left: 2px solid transparent;
+    transition: background-color 100ms ease-out, color 100ms ease-out;
+  }
+
+  .settings-nav-item:hover {
+    background-color: var(--canvas-subtle);
+  }
+
+  .settings-nav-item.active {
+    background-color: var(--accent-subtle);
+    color: var(--fg-default);
+    font-weight: 600;
+    border-left-color: var(--accent-emphasis);
+  }
+</style>

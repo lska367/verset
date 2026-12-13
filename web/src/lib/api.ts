@@ -14,7 +14,10 @@ import type {
   CodeOwnersResponse,
   CommitsResponse,
   CompareResult,
+  CompareStacksResponse,
   FileBlob,
+  GlobalSearchResponse,
+  GlobalSearchType,
   HealthzResponse,
   Intent,
   IntentStatus,
@@ -24,9 +27,11 @@ import type {
   MintTokenResponse,
   MirrorPushResponse,
   MirrorSyncResponse,
+  MissionControlResponse,
   NotificationsResponse,
   OrgMember,
   OrgRole,
+  OrgSummary,
   Organization,
   OutboundWebhook,
   PlanDecisionValue,
@@ -35,9 +40,11 @@ import type {
   Release,
   ReleaseAsset,
   RepoCollaborator,
+  RepoListParams,
   RepoMemoryEntry,
   RepoPermission,
   RepoPolicy,
+  RepoSummary,
   RepoTeamAccess,
   Repository,
   ReviewComment,
@@ -52,7 +59,9 @@ import type {
   TeamRole,
   TreeResponse,
   User,
+  UserProfileResponse,
   UserRole,
+  UserSummary,
   VerificationAttestationResponse,
   VerificationBundle,
   VerifyAttestationResponse,
@@ -300,6 +309,7 @@ function unwrapItems<T>(payload: unknown): { items: T[]; next_cursor: string | n
     const obj = payload as Record<string, unknown>;
     const list =
       (Array.isArray(obj.items) && obj.items) ||
+      (Array.isArray(obj.repositories) && obj.repositories) ||
       (Array.isArray(obj.stacks) && obj.stacks) ||
       (Array.isArray(obj.data) && obj.data) ||
       [];
@@ -351,9 +361,23 @@ export async function getSession(): Promise<AuthSessionResponse> {
 
 // --- Users, Passwords, SSH Keys & Human PATs ---
 
-export async function listUsers(): Promise<User[]> {
-  const res = await requestJSON<unknown>('/api/v1/users?limit=100');
-  return unwrapItems<User>(res).items;
+export async function listUsers(params?: {
+  q?: string;
+  role?: string;
+  status?: string;
+  limit?: number;
+}): Promise<UserSummary[]> {
+  const qs = new URLSearchParams();
+  qs.set('limit', String(params?.limit ?? 100));
+  if (params?.q) qs.set('q', params.q);
+  if (params?.role) qs.set('role', params.role);
+  if (params?.status) qs.set('status', params.status);
+  const res = await requestJSON<unknown>(`/api/v1/users?${qs.toString()}`);
+  return unwrapItems<UserSummary>(res).items;
+}
+
+export function getUserProfile(idOrUsername: string): Promise<UserProfileResponse> {
+  return requestJSON<UserProfileResponse>(`/api/v1/users/${encodeURIComponent(idOrUsername)}/profile`);
 }
 
 export function createUser(payload: {
@@ -448,9 +472,23 @@ export function revokePAT(tokenId: string): Promise<{ revoked: boolean; token_id
 
 // --- Organizations, Teams & Repo Access ---
 
-export async function listOrgs(): Promise<Organization[]> {
-  const res = await requestJSON<unknown>('/api/v1/orgs?limit=100');
-  return unwrapItems<Organization>(res).items;
+export async function listOrgs(q?: string, limit = 100): Promise<OrgSummary[]> {
+  const qs = new URLSearchParams();
+  qs.set('limit', String(limit));
+  if (q && q.trim()) qs.set('q', q.trim());
+  const res = await requestJSON<unknown>(`/api/v1/orgs?${qs.toString()}`);
+  return unwrapItems<OrgSummary>(res).items;
+}
+
+export function getOrg(orgSlug: string): Promise<OrgSummary> {
+  return requestJSON<OrgSummary>(`/api/v1/orgs/${encodeURIComponent(orgSlug)}`);
+}
+
+export async function listOrgRepositories(orgSlug: string, params?: RepoListParams): Promise<RepoSummary[]> {
+  const qs = buildRepoListParams(params);
+  const suffix = qs ? `?${qs}` : '';
+  const res = await requestJSON<unknown>(`/api/v1/orgs/${encodeURIComponent(orgSlug)}/repositories${suffix}`);
+  return unwrapItems<RepoSummary>(res).items;
 }
 
 export function createOrg(payload: {
@@ -607,13 +645,33 @@ export function removeRepoTeam(owner: string, repo: string, teamId: string): Pro
 
 // --- Repositories & Mirror ---
 
-export async function listRepositories(): Promise<Repository[]> {
-  const res = await requestJSON<unknown>('/api/v1/repositories?limit=100');
-  return unwrapItems<Repository>(res).items;
+function buildRepoListParams(params?: RepoListParams, defaultLimit?: number): string {
+  const qs = new URLSearchParams();
+  const limit = params?.limit ?? defaultLimit;
+  if (limit && limit > 0) qs.set('limit', String(limit));
+  if (params?.q && params.q.trim()) qs.set('q', params.q.trim());
+  if (params?.visibility) qs.set('visibility', params.visibility);
+  if (params?.org && params.org.trim()) qs.set('org', params.org.trim());
+  if (params?.owner && params.owner.trim()) qs.set('owner', params.owner.trim());
+  if (params?.archived !== undefined && params.archived !== '') {
+    qs.set('archived', String(params.archived));
+  }
+  if (params?.sort) qs.set('sort', params.sort);
+  if (params?.offset !== undefined && params.offset > 0) qs.set('offset', String(params.offset));
+  if (params?.cursor) qs.set('cursor', params.cursor);
+  return qs.toString();
+}
+
+export async function listRepositories(params?: RepoListParams): Promise<RepoSummary[]> {
+  const qs = buildRepoListParams(params, 100);
+  const suffix = qs ? `?${qs}` : '';
+  const res = await requestJSON<unknown>(`/api/v1/repositories${suffix}`);
+  return unwrapItems<RepoSummary>(res).items;
 }
 
 export function createRepository(payload: {
-  owner_slug: string;
+  owner_slug?: string;
+  org_slug?: string;
   org_id?: string | null;
   name: string;
   description?: string;
@@ -624,6 +682,30 @@ export function createRepository(payload: {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+// --- Global Search & Coding Agent Mission Control ---
+
+export function searchGlobal(params: {
+  q: string;
+  type?: GlobalSearchType | string;
+  visibility?: string;
+  org?: string;
+  limit?: number;
+}): Promise<GlobalSearchResponse> {
+  const qs = new URLSearchParams();
+  qs.set('q', params.q);
+  if (params.type) qs.set('type', params.type);
+  if (params.visibility) qs.set('visibility', params.visibility);
+  if (params.org) qs.set('org', params.org);
+  if (params.limit && params.limit > 0) qs.set('limit', String(params.limit));
+  return requestJSON<GlobalSearchResponse>(`/api/v1/search?${qs.toString()}`);
+}
+
+export function getMissionControl(limit = 25): Promise<MissionControlResponse> {
+  const qs = new URLSearchParams();
+  if (limit > 0) qs.set('limit', String(limit));
+  return requestJSON<MissionControlResponse>(`/api/v1/mission-control?${qs.toString()}`);
 }
 
 export function getRepository(owner: string, repo: string): Promise<Repository> {
@@ -871,6 +953,16 @@ export function decideIntentPlan(
   });
 }
 
+export function compareIntentStacks(
+  owner: string,
+  repo: string,
+  intentId: string
+): Promise<CompareStacksResponse> {
+  return requestJSON<CompareStacksResponse>(
+    `${repoBase(owner, repo)}/intents/${encodeURIComponent(intentId)}/compare-stacks`
+  );
+}
+
 // --- Change Stacks, Diffs, Comments, Suggestions, Reviews & Lifecycle ---
 
 export async function listStacks(owner: string, repo: string, status?: StackStatus | ''): Promise<ChangeStack[]> {
@@ -1024,9 +1116,36 @@ export function mergeStack(
 
 // --- Agent Runs, Verifications, Attestations & Blobs ---
 
+export async function listRepoRuns(
+  owner: string,
+  repo: string,
+  params?: { limit?: number; status?: string; stack_id?: string; intent_id?: string }
+): Promise<AgentRun[]> {
+  const qs = new URLSearchParams();
+  qs.set('limit', String(params?.limit ?? 50));
+  if (params?.status) qs.set('status', params.status);
+  if (params?.stack_id) qs.set('stack_id', params.stack_id);
+  if (params?.intent_id) qs.set('intent_id', params.intent_id);
+  const res = await requestJSON<unknown>(`${repoBase(owner, repo)}/runs?${qs.toString()}`);
+  return unwrapItems<AgentRun>(res).items;
+}
+
 export async function listAgentRuns(owner: string, repo: string, jjChangeId: string): Promise<AgentRun[]> {
   const res = await requestJSON<unknown>(`${repoBase(owner, repo)}/changes/${encodeURIComponent(jjChangeId)}/agent-runs`);
   return unwrapItems<AgentRun>(res).items;
+}
+
+export async function listRepoVerifications(
+  owner: string,
+  repo: string,
+  params?: { limit?: number; jj_change_id?: string; cursor?: string }
+): Promise<VerificationBundle[]> {
+  const qs = new URLSearchParams();
+  qs.set('limit', String(params?.limit ?? 50));
+  if (params?.jj_change_id) qs.set('jj_change_id', params.jj_change_id);
+  if (params?.cursor) qs.set('cursor', params.cursor);
+  const res = await requestJSON<unknown>(`${repoBase(owner, repo)}/verifications?${qs.toString()}`);
+  return unwrapItems<VerificationBundle>(res).items;
 }
 
 export async function listVerifications(owner: string, repo: string, jjChangeId: string): Promise<VerificationBundle[]> {
