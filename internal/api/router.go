@@ -98,6 +98,7 @@ type Router struct {
 	idemStore      domain.IdempotencyStore
 	memoryStore    domain.RepoMemoryStore
 	globalAudit    domain.GlobalAuditStore
+	platformStore  domain.PlatformQueryStore
 
 	// repoBlobs records recent (repoID, sha256) associations for trajectory/release/attestation blobs
 	// so GET .../blobs/{sha256} remains strictly repo-scoped.
@@ -175,6 +176,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	idemDB, _ := deps.Store.(domain.IdempotencyStore)
 	memoryStore, _ := deps.Store.(domain.RepoMemoryStore)
 	globalAudit, _ := deps.Store.(domain.GlobalAuditStore)
+	platformStore, _ := deps.Store.(domain.PlatformQueryStore)
 
 	tokens := deps.Tokens
 	if tokens == nil {
@@ -346,6 +348,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		idemStore:         idemDB,
 		memoryStore:       memoryStore,
 		globalAudit:       globalAudit,
+		platformStore:     platformStore,
 		repoBlobs:         make(map[string]map[string]struct{}),
 	}
 
@@ -402,6 +405,7 @@ func (s *Router) Mount(r chi.Router) {
 		apiR.With(s.requireAuth(true)).Get("/users", s.handleListUsers)
 		apiR.With(s.requireAuth(true), s.requireGlobalAdmin, s.idempotencyMiddleware).Post("/users", s.handleCreateUser)
 		apiR.With(s.requireAuth(true)).Get("/users/{user_id}", s.handleGetUser)
+		apiR.With(s.requireAuth(true)).Get("/users/{user_id}/profile", s.handleGetUserProfile)
 		apiR.With(s.requireAuth(true)).Patch("/users/{user_id}", s.handlePatchUser)
 		apiR.With(s.requireAuth(true), s.requireGlobalAdmin).Delete("/users/{user_id}", s.handleDeleteUser)
 		apiR.With(s.requireAuth(true)).Put("/users/{user_id}/password", s.handleUpdateUserPassword)
@@ -428,6 +432,7 @@ func (s *Router) Mount(r chi.Router) {
 			orgR.Get("/", s.handleGetOrg)
 			orgR.Patch("/", s.handlePatchOrg)
 			orgR.Delete("/", s.handleDeleteOrg)
+			orgR.Get("/repositories", s.handleListOrgRepositories)
 
 			orgR.Get("/members", s.handleListOrgMembers)
 			orgR.Put("/members", s.handleUpsertOrgMember)
@@ -445,6 +450,10 @@ func (s *Router) Mount(r chi.Router) {
 			orgR.Put("/teams/{team}/members/{user_id}", s.handleUpsertTeamMember)
 			orgR.Delete("/teams/{team}/members/{user_id}", s.handleRemoveTeamMember)
 		})
+
+		// Global Platform Search & Coding Agent Mission Control
+		apiR.With(s.requireAuth(false)).Get("/search", s.handleGlobalSearch)
+		apiR.With(s.requireAuth(true)).Get("/mission-control", s.handleMissionControl)
 
 		// Notifications, SSE Stream & Global Audit Ledger
 		apiR.With(s.requireAuth(true)).Get("/notifications", s.handleListNotifications)
@@ -504,6 +513,7 @@ func (s *Router) Mount(r chi.Router) {
 				authed.Post("/intents", s.handleCreateIntent)
 				authed.Get("/intents", s.handleListIntents)
 				authed.Get("/intents/{intent_id}", s.handleGetIntent)
+				authed.Get("/intents/{intent_id}/compare-stacks", s.handleCompareIntentStacks)
 				authed.Post("/intents/{intent_id}/plan", s.handleProposePlan)
 				authed.With(s.requireAuth(true)).Post("/intents/{intent_id}/plan/decision", s.handlePlanDecision)
 
@@ -527,6 +537,7 @@ func (s *Router) Mount(r chi.Router) {
 
 				// AgentRuns, Verifications, Attestations & Blobs
 				authed.Post("/agent-runs", s.handleCreateAgentRun)
+				authed.Get("/runs", s.handleListRepoAgentRuns)
 				authed.Get("/changes/{jj_change_id}/agent-runs", s.handleListChangeAgentRuns)
 
 				authed.Post("/verifications/trigger", s.handleTriggerVerification)

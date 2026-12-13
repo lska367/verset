@@ -127,17 +127,30 @@ func (s *Router) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human user required")
 		return
 	}
+	cursor, limit, err := parsePagination(r)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	if s.platformStore != nil {
+		q := r.URL.Query()
+		queryText := strings.TrimSpace(q.Get("q"))
+		roleFilter := strings.ToLower(strings.TrimSpace(q.Get("role")))
+		statusFilter := strings.ToLower(strings.TrimSpace(q.Get("status")))
+		users, err := s.platformStore.SearchUsers(ctx, queryText, roleFilter, statusFilter, limit)
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, newPageResponse(redactUserSummaries(users, act.User), ""))
+		return
+	}
 	if act.User.Role != domain.UserRoleAdmin {
 		writeJSON(w, http.StatusOK, newPageResponse([]domain.User{*act.User}, ""))
 		return
 	}
 	if s.userAdmin == nil {
 		writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "user administration store is not available")
-		return
-	}
-	cursor, limit, err := parsePagination(r)
-	if err != nil {
-		mapAndWriteError(w, r, err)
 		return
 	}
 	users, nextCursor, err := s.userAdmin.ListUsers(ctx, cursor, limit)

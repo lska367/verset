@@ -75,13 +75,16 @@ func buildOpenAPISpec() map[string]any {
 			"get": openAPIOp("Inspect currently authenticated human session or PAT", "Auth", true, "200"),
 		},
 		"/api/v1/users": map[string]any{
-			"get":  openAPIOp("List users (admin lists all; non-admin sees self)", "Users", true, "200"),
+			"get":  openAPIOp("List or search users directory (with ?q=&role=&status=; emails reserved for admin/self)", "Users", true, "200"),
 			"post": openAPIOp("Create human user (admin only)", "Users", true, "201"),
 		},
 		"/api/v1/users/{user_id}": map[string]any{
-			"get":    openAPIOp("Get user profile", "Users", true, "200"),
+			"get":    openAPIOp("Get user profile (admin or self)", "Users", true, "200"),
 			"patch":  openAPIOp("Update user profile or role/status", "Users", true, "200"),
 			"delete": openAPIOp("Delete user (admin only)", "Users", true, "200"),
+		},
+		"/api/v1/users/{user_id}/profile": map[string]any{
+			"get": openAPIOp("Get safe user profile by ID or username with memberships and RBAC-filtered repositories", "Users", true, "200"),
 		},
 		"/api/v1/users/{user_id}/password": map[string]any{
 			"put": openAPIOp("Update user password", "Users", true, "200"),
@@ -117,13 +120,16 @@ func buildOpenAPISpec() map[string]any {
 			"patch": openAPIOp("Update agent identity status, card, or public key", "Agents", true, "200"),
 		},
 		"/api/v1/orgs": map[string]any{
-			"get":  openAPIOp("List organizations", "Organizations", true, "200"),
+			"get":  openAPIOp("List or search organizations with member, team, and repository counts (?q=)", "Organizations", true, "200"),
 			"post": openAPIOp("Create organization", "Organizations", true, "201"),
 		},
 		"/api/v1/orgs/{org}": map[string]any{
-			"get":    openAPIOp("Get organization details", "Organizations", true, "200"),
+			"get":    openAPIOp("Get organization details and summary counts", "Organizations", true, "200"),
 			"patch":  openAPIOp("Update organization settings", "Organizations", true, "200"),
 			"delete": openAPIOp("Delete organization", "Organizations", true, "200"),
+		},
+		"/api/v1/orgs/{org}/repositories": map[string]any{
+			"get": openAPIOp("List RBAC-accessible repositories belonging to organization", "Organizations", true, "200"),
 		},
 		"/api/v1/orgs/{org}/members": map[string]any{
 			"get": openAPIOp("List organization members", "Organizations", true, "200"),
@@ -150,6 +156,12 @@ func buildOpenAPISpec() map[string]any {
 			"put":    openAPIOp("Upsert team member role", "Organizations", true, "200"),
 			"delete": openAPIOp("Remove team member", "Organizations", true, "200"),
 		},
+		"/api/v1/search": map[string]any{
+			"get": openAPIOp("Unified RBAC-filtered global search across repositories, code, stacks, intents, organizations, and users", "Platform", true, "200"),
+		},
+		"/api/v1/mission-control": map[string]any{
+			"get": openAPIOp("RBAC-filtered Coding Agent Mission Control dashboard metrics, pending HITL queues, active tokens, runs, and audit feed", "Platform", true, "200"),
+		},
 		"/api/v1/notifications": map[string]any{
 			"get": openAPIOp("List authenticated user notifications", "Events", true, "200"),
 		},
@@ -175,8 +187,8 @@ func buildOpenAPISpec() map[string]any {
 			"post": openAPIOp("Ingest external CI verification results, SARIF 2.1.0, and Cobertura XML", "Verification", false, "200"),
 		},
 		"/api/v1/repositories": map[string]any{
-			"get":  openAPIOp("List repositories accessible to authenticated caller", "Repositories", true, "200"),
-			"post": openAPIOp("Create a new Jujutsu/Git repository", "Repositories", true, "201"),
+			"get":  openAPIOp("List and filter repositories accessible to caller (?q=&visibility=&org=&owner=&archived=&sort=updated|name|stacks&limit=&offset=)", "Repositories", true, "200"),
+			"post": openAPIOp("Create a new Jujutsu/Git repository (optionally under org_slug or org_id)", "Repositories", true, "201"),
 		},
 		repoPrefix: map[string]any{
 			"get":    openAPIOp("Get repository metadata and policy", "Repositories", true, "200"),
@@ -225,6 +237,9 @@ func buildOpenAPISpec() map[string]any {
 		repoPrefix + "/intents/{intent_id}": map[string]any{
 			"get": openAPIOp("Get intent and linked candidate stacks", "Intents", true, "200"),
 		},
+		repoPrefix + "/intents/{intent_id}/compare-stacks": map[string]any{
+			"get": openAPIOp("Best-of-N side-by-side comparison matrix of candidate stacks linked to intent", "Intents", true, "200"),
+		},
 		repoPrefix + "/intents/{intent_id}/plan": map[string]any{
 			"post": openAPIOp("Propose structured execution plan for HITL-1 Plan Gate", "Intents", true, "200"),
 		},
@@ -271,6 +286,9 @@ func buildOpenAPISpec() map[string]any {
 		},
 		repoPrefix + "/agent-runs": map[string]any{
 			"post": openAPIOp("Report an AgentRun with OTel GenAI usage and Agent Trace", "Telemetry", true, "201"),
+		},
+		repoPrefix + "/runs": map[string]any{
+			"get": openAPIOp("List repository-wide AgentRuns (?limit=50&status=&stack_id=&intent_id=)", "Telemetry", true, "200"),
 		},
 		repoPrefix + "/changes/{jj_change_id}/agent-runs": map[string]any{
 			"get": openAPIOp("List AgentRuns linked to a change", "Telemetry", true, "200"),

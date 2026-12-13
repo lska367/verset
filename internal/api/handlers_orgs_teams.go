@@ -135,12 +135,34 @@ func (s *Router) handleListOrgs(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "human user required")
 		return
 	}
-	if act.User.Role == domain.UserRoleAdmin {
-		cursor, limit, err := parsePagination(r)
+
+	cursor, limit, err := parsePagination(r)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	isAdmin := act.User.Role == domain.UserRoleAdmin
+
+	if s.platformStore != nil {
+		var summaries []domain.OrganizationSummary
+		if q != "" {
+			summaries, err = s.platformStore.SearchOrganizations(ctx, act.User.ID, isAdmin, q, limit)
+		} else {
+			summaries, err = s.platformStore.ListOrganizationsSummary(ctx, act.User.ID, isAdmin)
+		}
 		if err != nil {
 			mapAndWriteError(w, r, err)
 			return
 		}
+		if q == "" && len(summaries) > limit {
+			summaries = summaries[:limit]
+		}
+		writeJSON(w, http.StatusOK, newPageResponse(summaries, ""))
+		return
+	}
+
+	if isAdmin {
 		orgs, nextCursor, err := s.orgStore.ListOrganizations(ctx, cursor, limit)
 		if err != nil {
 			mapAndWriteError(w, r, err)
@@ -258,6 +280,12 @@ func (s *Router) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 	if !s.canViewOrg(ctx, act.User, org.OrgID) {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "not a member of this organization")
 		return
+	}
+	if s.platformStore != nil {
+		if summary, sErr := s.platformStore.GetOrganizationSummaryBySlug(ctx, org.Slug, act.User.ID, act.User.Role == domain.UserRoleAdmin); sErr == nil && summary != nil {
+			writeJSON(w, http.StatusOK, summary)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, org)
 }

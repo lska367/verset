@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -157,6 +160,114 @@ func (s *Router) handleGetIntent(w http.ResponseWriter, r *http.Request) {
 		Intent:      intent,
 		Stacks:      stacks,
 	})
+}
+
+func (s *Router) handleCompareIntentStacks(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	if s.platformStore == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "stack comparison store is not available")
+		return
+	}
+	act, _ := actorFromContext(ctx)
+	intentID := strings.TrimSpace(chi.URLParam(r, "intent_id"))
+
+	intent, err := s.store.GetIntentByID(ctx, intentID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	if intent.RepoID != repo.ID {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "intent not found in repository")
+		return
+	}
+
+	// Zero-Trust Boundary 2: propagate sticky taint when an agent token reads a tainted intent.
+	if act.IsAgent && act.Claims != nil && intent.IsTainted && !act.Claims.IsTainted() {
+		reason := "read_untrusted:intent:" + intent.ID
+		_ = s.tokens.MarkTainted(ctx, act.Claims.TokenID, domain.TaintTainted, reason, auth.AuditMeta{
+			ClientIP:  clientIP(r),
+			RequestID: auth.RequestIDFromContext(ctx),
+		})
+	}
+
+	candidates, err := s.platformStore.CompareIntentStacks(ctx, repo.ID, intent.ID)
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+	if candidates == nil {
+		candidates = []domain.BestOfNCandidate{}
+	}
+
+	// Cryptographically verify in-toto DSSE attestation blobs when blob store & signer are configured.
+	if signer := s.getAttestationSigner(); signer != nil && s.blobs != nil {
+		for i := range candidates {
+			if !candidates[i].DSSEVerified {
+				continue
+			}
+			if !s.verifyCandidateDSSE(ctx, candidates[i].Stack.ID) {
+				candidates[i].DSSEVerified = false
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"intent":     intent,
+		"candidates": candidates,
+	})
+}
+
+func (s *Router) verifyCandidateDSSE(ctx context.Context, stackID string) bool {
+	signer := s.getAttestationSigner()
+	if signer == nil || s.blobs == nil {
+		return false
+	}
+	changes, err := s.store.ListChangesByStack(ctx, stackID)
+	if err != nil || len(changes) == 0 {
+		return false
+	}
+	for _, ch := range changes {
+		var bundle *domain.VerificationBundle
+		if ch.CurrentTreeSHA != "" {
+			if b, bErr := s.store.GetLatestVerificationBundle(ctx, ch.ID, ch.CurrentTreeSHA); bErr == nil {
+				bundle = b
+			}
+		}
+		if bundle == nil {
+			bList, bErr := s.store.ListVerificationBundlesByChange(ctx, ch.ID)
+			if bErr != nil || len(bList) == 0 {
+				return false
+			}
+			bundle = &bList[0]
+		}
+		if bundle.Status != domain.VerificationPassed ||
+			bundle.AttestationFormat != domain.AttestationInTotoDSSEV1 ||
+			bundle.AttestationBlobSHA256 == nil ||
+			strings.TrimSpace(*bundle.AttestationBlobSHA256) == "" {
+			return false
+		}
+		rc, _, oErr := s.blobs.OpenBlob(ctx, *bundle.AttestationBlobSHA256)
+		if oErr != nil {
+			if errors.Is(oErr, domain.ErrNotFound) {
+				return false
+			}
+			return false
+		}
+		rawEnv, rErr := io.ReadAll(io.LimitReader(rc, maxTelemetryBodyBytes))
+		_ = rc.Close()
+		if rErr != nil {
+			return false
+		}
+		if _, vErr := signer.VerifyDSSE(rawEnv); vErr != nil {
+			return false
+		}
+	}
+	return true
 }
 
 type proposePlanChangeItem struct {

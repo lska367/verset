@@ -594,6 +594,110 @@ func (s *Router) resolveOTLPRepoID(ctx context.Context, act Actor, attrs map[str
 	return repo.ID, nil
 }
 
+func (s *Router) handleListRepoAgentRuns(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	repo, ok := repoFromContext(ctx)
+	if !ok {
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "repository not found")
+		return
+	}
+	limit := 50
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		n, err := strconv.Atoi(rawLim)
+		if err != nil || n < 1 {
+			writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid limit parameter")
+			return
+		}
+		if n > maxPageLimit {
+			n = maxPageLimit
+		}
+		limit = n
+	}
+
+	var statusFilter domain.AgentRunStatus
+	if rawSt := strings.TrimSpace(r.URL.Query().Get("status")); rawSt != "" {
+		st := domain.AgentRunStatus(rawSt)
+		if !st.Valid() {
+			writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid agent run status filter")
+			return
+		}
+		statusFilter = st
+	}
+	stackFilter := strings.TrimSpace(r.URL.Query().Get("stack_id"))
+	intentFilter := strings.TrimSpace(r.URL.Query().Get("intent_id"))
+
+	var (
+		runs []domain.AgentRun
+		err  error
+	)
+	if s.platformStore != nil {
+		fetchLim := limit
+		if statusFilter != "" || stackFilter != "" || intentFilter != "" {
+			fetchLim = 200
+		}
+		runs, err = s.platformStore.ListRepoAgentRuns(ctx, repo.ID, fetchLim)
+	} else {
+		runs, err = s.listAllRepoAgentRunsFallback(ctx, repo.ID)
+	}
+	if err != nil {
+		mapAndWriteError(w, r, err)
+		return
+	}
+
+	filtered := make([]domain.AgentRun, 0, len(runs))
+	for _, run := range runs {
+		if statusFilter != "" && run.Status != statusFilter {
+			continue
+		}
+		if stackFilter != "" && (run.StackID == nil || *run.StackID != stackFilter) {
+			continue
+		}
+		if intentFilter != "" && (run.IntentID == nil || *run.IntentID != intentFilter) {
+			continue
+		}
+		filtered = append(filtered, run)
+		if len(filtered) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, newPageResponse(filtered, ""))
+}
+
+func (s *Router) listAllRepoAgentRunsFallback(ctx context.Context, repoID string) ([]domain.AgentRun, error) {
+	var all []domain.AgentRun
+	cursor := ""
+	for {
+		stacks, next, err := s.store.ListStacksByRepo(ctx, repoID, nil, cursor, maxPageLimit)
+		if err != nil {
+			return nil, err
+		}
+		for _, st := range stacks {
+			changes, err := s.store.ListChangesByStack(ctx, st.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, ch := range changes {
+				runs, err := s.store.ListAgentRunsByChange(ctx, ch.ID)
+				if err != nil {
+					return nil, err
+				}
+				all = append(all, runs...)
+			}
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].StartedAt != all[j].StartedAt {
+			return all[i].StartedAt > all[j].StartedAt
+		}
+		return all[i].ID > all[j].ID
+	})
+	return all, nil
+}
+
 func (s *Router) handleListChangeAgentRuns(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	repo, ok := repoFromContext(ctx)
@@ -972,6 +1076,17 @@ func (s *Router) handleListVerifications(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		list, lErr := s.store.ListVerificationBundlesByChange(ctx, ch.ID)
+		if lErr != nil {
+			mapAndWriteError(w, r, lErr)
+			return
+		}
+		bundles = list
+	} else if s.platformStore != nil {
+		fetchLimit := limit + 1
+		if cursor != "" {
+			fetchLimit = 200
+		}
+		list, lErr := s.platformStore.ListRepoVerificationBundles(ctx, repo.ID, fetchLimit)
 		if lErr != nil {
 			mapAndWriteError(w, r, lErr)
 			return

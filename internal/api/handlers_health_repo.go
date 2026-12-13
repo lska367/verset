@@ -79,6 +79,7 @@ func (s *Router) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 type createRepoRequest struct {
 	OwnerSlug                 string                `json:"owner_slug"`
+	OrgSlug                   string                `json:"org_slug"`
 	OrgID                     *string               `json:"org_id"`
 	Name                      string                `json:"name"`
 	Description               string                `json:"description"`
@@ -122,11 +123,35 @@ func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 
 	owner := act.User
 	ownerSlug := strings.TrimSpace(req.OwnerSlug)
+	orgSlug := strings.TrimSpace(req.OrgSlug)
 	orgIDPtr := strPtrOpt(req.OrgID)
 	finalOwnerSlug := owner.Username
 
-	if orgIDPtr != nil && s.orgStore != nil {
+	if orgIDPtr != nil {
+		if s.orgStore == nil {
+			writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "organization store is not available")
+			return
+		}
 		org, err := s.orgStore.GetOrganizationByID(ctx, *orgIDPtr)
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+		if orgSlug != "" && !strings.EqualFold(org.Slug, orgSlug) {
+			writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "org_id and org_slug refer to different organizations")
+			return
+		}
+		if !s.canManageOrg(ctx, act.User, org.OrgID) {
+			writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "organization owner or maintainer privileges required to create repositories in this organization")
+			return
+		}
+		finalOwnerSlug = org.Slug
+	} else if orgSlug != "" {
+		if s.orgStore == nil {
+			writeProblem(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "organization store is not available")
+			return
+		}
+		org, err := s.orgStore.GetOrganizationBySlug(ctx, orgSlug)
 		if err != nil {
 			mapAndWriteError(w, r, err)
 			return
@@ -135,6 +160,7 @@ func (s *Router) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 			writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "organization owner or maintainer privileges required to create repositories in this organization")
 			return
 		}
+		orgIDPtr = &org.OrgID
 		finalOwnerSlug = org.Slug
 	} else if ownerSlug != "" && ownerSlug != act.User.Username {
 		// Allow creating under an organization slug if actor manages that org.
@@ -289,25 +315,135 @@ func (s *Router) handleListRepositories(w http.ResponseWriter, r *http.Request) 
 	// must never enumerate other private/internal repositories.
 	if act.IsAgent && act.Claims != nil {
 		if act.Claims.RepoID == "" {
-			writeJSON(w, http.StatusOK, newPageResponse([]repoResponse{}, ""))
+			writeJSON(w, http.StatusOK, newRepoListResponse([]repoSummaryResponse{}, ""))
 			return
 		}
 		repo, err := s.store.GetRepositoryByID(ctx, act.Claims.RepoID)
 		if err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
-				writeJSON(w, http.StatusOK, newPageResponse([]repoResponse{}, ""))
+				writeJSON(w, http.StatusOK, newRepoListResponse([]repoSummaryResponse{}, ""))
 				return
 			}
 			mapAndWriteError(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, newPageResponse([]repoResponse{makeRepoResponse(repo)}, ""))
+		ownerUsername := repo.OwnerSlug
+		if u, uErr := s.store.GetUserByID(ctx, repo.OwnerID); uErr == nil && u != nil {
+			ownerUsername = u.Username
+		}
+		item := makeRepoSummaryResponseFromRepo(repo, ownerUsername)
+		writeJSON(w, http.StatusOK, newRepoListResponse([]repoSummaryResponse{item}, ""))
 		return
 	}
 
 	cursor, limit, err := parsePagination(r)
 	if err != nil {
 		mapAndWriteError(w, r, err)
+		return
+	}
+
+	q := r.URL.Query()
+	queryText := strings.TrimSpace(q.Get("q"))
+	orgSlug := strings.TrimSpace(q.Get("org"))
+	ownerUsername := strings.TrimSpace(q.Get("owner"))
+	sortKey := strings.ToLower(strings.TrimSpace(q.Get("sort")))
+	if sortKey != "" && sortKey != "updated" && sortKey != "name" && sortKey != "stacks" {
+		writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid sort parameter (must be updated, name, or stacks)")
+		return
+	}
+
+	var visFilter domain.RepoVisibility
+	if rawVis := strings.ToLower(strings.TrimSpace(q.Get("visibility"))); rawVis != "" {
+		v := domain.RepoVisibility(rawVis)
+		if !v.Valid() {
+			writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid visibility filter (must be public, internal, or private)")
+			return
+		}
+		visFilter = v
+	}
+
+	var archivedFilter *bool
+	if rawArch := strings.ToLower(strings.TrimSpace(q.Get("archived"))); rawArch != "" {
+		switch rawArch {
+		case "true", "1":
+			b := true
+			archivedFilter = &b
+		case "false", "0":
+			b := false
+			archivedFilter = &b
+		default:
+			writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid archived filter (must be true or false)")
+			return
+		}
+	}
+
+	offset := 0
+	if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" {
+		n, pErr := strconv.Atoi(rawOff)
+		if pErr != nil || n < 0 {
+			writeProblem(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid offset parameter")
+			return
+		}
+		offset = n
+	}
+
+	if s.platformStore != nil {
+		var userID string
+		var isAdmin bool
+		if act.User != nil {
+			userID = act.User.ID
+			isAdmin = act.User.Role == domain.UserRoleAdmin
+		}
+
+		fetchLimit := limit + 1
+		fetchOffset := offset
+		if cursor != "" && offset == 0 {
+			fetchLimit = 200
+		}
+
+		summaries, err := s.platformStore.ListRepositoriesWithSummary(ctx, domain.RepoListFilter{
+			UserID:        userID,
+			IsAdmin:       isAdmin,
+			Query:         queryText,
+			Visibility:    visFilter,
+			OrgSlug:       orgSlug,
+			OwnerUsername: ownerUsername,
+			Archived:      archivedFilter,
+			Sort:          sortKey,
+			Limit:         fetchLimit,
+			Offset:        fetchOffset,
+		})
+		if err != nil {
+			mapAndWriteError(w, r, err)
+			return
+		}
+
+		nextCursor := ""
+		if cursor != "" && offset == 0 {
+			startIdx := len(summaries)
+			for i, rp := range summaries {
+				if rp.ID < cursor {
+					startIdx = i
+					break
+				}
+			}
+			endIdx := startIdx + limit
+			if endIdx < len(summaries) {
+				nextCursor = summaries[endIdx-1].ID
+			} else {
+				endIdx = len(summaries)
+			}
+			summaries = summaries[startIdx:endIdx]
+		} else if len(summaries) > limit {
+			summaries = summaries[:limit]
+			nextCursor = summaries[limit-1].ID
+		}
+
+		items := make([]repoSummaryResponse, 0, len(summaries))
+		for _, rp := range summaries {
+			items = append(items, makeRepoSummaryResponse(rp))
+		}
+		writeJSON(w, http.StatusOK, newRepoListResponse(items, nextCursor))
 		return
 	}
 
@@ -334,12 +470,12 @@ func (s *Router) handleListRepositories(w http.ResponseWriter, r *http.Request) 
 		} else {
 			endIdx = len(accessible)
 		}
-		items := make([]repoResponse, 0, endIdx-startIdx)
+		items := make([]repoSummaryResponse, 0, endIdx-startIdx)
 		for i := startIdx; i < endIdx; i++ {
 			rp := accessible[i]
-			items = append(items, makeRepoResponse(&rp))
+			items = append(items, makeRepoSummaryResponseFromRepo(&rp, rp.OwnerSlug))
 		}
-		writeJSON(w, http.StatusOK, newPageResponse(items, nextCursor))
+		writeJSON(w, http.StatusOK, newRepoListResponse(items, nextCursor))
 		return
 	}
 
@@ -348,16 +484,16 @@ func (s *Router) handleListRepositories(w http.ResponseWriter, r *http.Request) 
 		mapAndWriteError(w, r, err)
 		return
 	}
-	items := make([]repoResponse, 0, len(repos))
+	items := make([]repoSummaryResponse, 0, len(repos))
 	for i := range repos {
 		rp := repos[i]
 		if act.User != nil && act.User.Role != domain.UserRoleAdmin &&
 			rp.Visibility == domain.VisibilityPrivate && rp.OwnerID != act.User.ID {
 			continue
 		}
-		items = append(items, makeRepoResponse(&rp))
+		items = append(items, makeRepoSummaryResponseFromRepo(&rp, rp.OwnerSlug))
 	}
-	writeJSON(w, http.StatusOK, newPageResponse(items, nextCursor))
+	writeJSON(w, http.StatusOK, newRepoListResponse(items, nextCursor))
 }
 
 func (s *Router) handleGetRepository(w http.ResponseWriter, r *http.Request) {
