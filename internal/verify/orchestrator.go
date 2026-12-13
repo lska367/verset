@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -41,9 +43,11 @@ type TriggerRequest struct {
 	MemoryMB            int
 	Timeout             time.Duration
 	WorkspaceDir        string // Optional pre-exported clean workspace; defaults to jjengine.ExportTreeSnapshot.
-	TriggeredByUserID   *string
-	TriggeredByAgentID  *string
-	Claims              *domain.TokenClaims
+	TriggeredByUserID      *string
+	TriggeredByAgentID     *string
+	TriggeredByTokenID     string
+	MaxConcurrentSandboxes int
+	Claims                 *domain.TokenClaims
 	TaintedOrigin       bool
 	Async               bool
 	AutoRetryFlaky      bool
@@ -74,30 +78,134 @@ type IngestArtifactInput struct {
 
 // IngestRequest updates an external or pending VerificationBundle from a signed CI callback.
 type IngestRequest struct {
-	BundleID         string
-	CallbackToken    string
-	Status           domain.VerificationStatus
+	BundleID          string
+	CallbackToken     string
+	Status            domain.VerificationStatus
 	EnvironmentDigest string
-	ExitCode         *int
-	DurationMS       *int64
-	TestsTotal       int
-	TestsPassed      int
-	TestsFailed      int
-	TestsSkipped     int
-	CoverageDeltaPct *float64
-	FailedTests      []FailedTestDetail
-	StaticChecks     []StaticCheckResult
-	FlakyTestNames   []string
-	Stdout           []byte
-	Stderr           []byte
-	Artifacts        []IngestArtifactInput
-	ExternalRunURL   *string
-	StartedAt        *string
-	FinishedAt       *string
+	ExitCode          *int
+	DurationMS        *int64
+	TestsTotal        int
+	TestsPassed       int
+	TestsFailed       int
+	TestsSkipped      int
+	CoverageDeltaPct  *float64
+	FailedTests       []FailedTestDetail
+	StaticChecks      []StaticCheckResult
+	FlakyTestNames    []string
+	Stdout            []byte
+	Stderr            []byte
+	Artifacts         []IngestArtifactInput
+	SARIFJSON         json.RawMessage
+	CoberturaXML      string
+	Diagnostics       []domain.DiagnosticAnnotation
+	CoverageReport    *domain.CoverageReport
+	ExternalRunURL    *string
+	StartedAt         *string
+	FinishedAt        *string
+}
+
+// IngestPayload is an alias for IngestRequest for callers using payload naming.
+type IngestPayload = IngestRequest
+
+// OrchestratorConfig configures verification defaults, webhook wiring, cryptographic attestation,
+// and concurrent sandbox quota enforcement.
+type OrchestratorConfig struct {
+	DefaultRunner          string
+	DefaultEgressPolicy    domain.NetworkPolicy
+	DefaultEgressAllowlist []string
+	BaseURL                string
+	DefaultWebhookURL      string
+	WebhookSecret          string
+	AttestationSigner      *AttestationSigner
+	QuotaStore             domain.QuotaStore
 }
 
 // OrchestratorOption configures Orchestrator dependencies.
 type OrchestratorOption func(*Orchestrator)
+
+// WithOrchestratorConfig applies structured OrchestratorConfig overrides.
+func WithOrchestratorConfig(oc OrchestratorConfig) OrchestratorOption {
+	return func(o *Orchestrator) {
+		if strings.TrimSpace(oc.DefaultRunner) != "" {
+			o.defaultRunner = strings.TrimSpace(oc.DefaultRunner)
+		}
+		if oc.DefaultEgressPolicy != "" {
+			o.defaultEgressPolicy = oc.DefaultEgressPolicy
+		}
+		if len(oc.DefaultEgressAllowlist) > 0 {
+			o.defaultEgressAllowlist = append([]string(nil), oc.DefaultEgressAllowlist...)
+		}
+		if strings.TrimSpace(oc.BaseURL) != "" {
+			o.baseURL = strings.TrimRight(strings.TrimSpace(oc.BaseURL), "/")
+		}
+		if strings.TrimSpace(oc.DefaultWebhookURL) != "" {
+			o.defaultWebhookURL = strings.TrimSpace(oc.DefaultWebhookURL)
+		}
+		if strings.TrimSpace(oc.WebhookSecret) != "" {
+			o.webhookSecret = strings.TrimSpace(oc.WebhookSecret)
+		}
+		if oc.AttestationSigner != nil {
+			o.signer = oc.AttestationSigner
+		}
+		if oc.QuotaStore != nil {
+			o.quotaStore = oc.QuotaStore
+		}
+	}
+}
+
+// WithDefaultRunner overrides the default runner when TriggerRequest.RunnerKind is empty.
+func WithDefaultRunner(runner RunnerKind) OrchestratorOption {
+	return func(o *Orchestrator) {
+		if strings.TrimSpace(string(runner)) != "" {
+			o.defaultRunner = strings.TrimSpace(string(runner))
+		}
+	}
+}
+
+// WithDefaultEgressPolicy overrides the default egress policy and optional allowlist.
+func WithDefaultEgressPolicy(policy domain.NetworkPolicy, allowlist []string) OrchestratorOption {
+	return func(o *Orchestrator) {
+		if policy != "" {
+			o.defaultEgressPolicy = policy
+		}
+		if allowlist != nil {
+			o.defaultEgressAllowlist = append([]string(nil), allowlist...)
+		}
+	}
+}
+
+// WithBaseURL configures the control-plane base URL used for external webhook callbacks.
+func WithBaseURL(baseURL string) OrchestratorOption {
+	return func(o *Orchestrator) {
+		o.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	}
+}
+
+// WithWebhookConfig sets the default external webhook endpoint URL and persistent signing secret.
+func WithWebhookConfig(defaultURL, secret string) OrchestratorOption {
+	return func(o *Orchestrator) {
+		if strings.TrimSpace(defaultURL) != "" {
+			o.defaultWebhookURL = strings.TrimSpace(defaultURL)
+		}
+		if strings.TrimSpace(secret) != "" {
+			o.webhookSecret = strings.TrimSpace(secret)
+		}
+	}
+}
+
+// WithAttestationSigner wires an Ed25519 in-toto DSSE v1 signer for automatic bundle attestation.
+func WithAttestationSigner(signer *AttestationSigner) OrchestratorOption {
+	return func(o *Orchestrator) {
+		o.signer = signer
+	}
+}
+
+// WithQuotaStore wires a domain.QuotaStore for max_concurrent_sandboxes enforcement.
+func WithQuotaStore(qs domain.QuotaStore) OrchestratorOption {
+	return func(o *Orchestrator) {
+		o.quotaStore = qs
+	}
+}
 
 // WithTokenService wires *auth.TokenService for capability token refresh, taint, and quota checks.
 func WithTokenService(tokens *auth.TokenService) OrchestratorOption {
@@ -125,17 +233,25 @@ func WithClock(fn func() time.Time) OrchestratorOption {
 }
 
 // Orchestrator coordinates verification triggers, 20-second debounce, quota enforcement,
-// taint downgrade/blocking, sandbox adapter execution, flaky analysis, and callback ingestion.
+// taint downgrade/blocking, sandbox adapter execution, flaky analysis, attestation signing, and callback ingestion.
 type Orchestrator struct {
-	cfg       *config.Config
-	store     domain.Store
-	blobs     domain.BlobStore
-	engine    jjengine.Engine
-	tokens    *auth.TokenService
-	flaky     *FlakyDetector
-	providers map[RunnerKind]SandboxProvider
-	webhook   *ExternalWebhookProvider
-	nowFn     func() time.Time
+	cfg                    *config.Config
+	store                  domain.Store
+	quotaStore             domain.QuotaStore
+	blobs                  domain.BlobStore
+	engine                 jjengine.Engine
+	tokens                 *auth.TokenService
+	flaky                  *FlakyDetector
+	signer                 *AttestationSigner
+	defaultRunner          string
+	defaultEgressPolicy    domain.NetworkPolicy
+	defaultEgressAllowlist []string
+	baseURL                string
+	defaultWebhookURL      string
+	webhookSecret          string
+	providers              map[RunnerKind]SandboxProvider
+	webhook                *ExternalWebhookProvider
+	nowFn                  func() time.Time
 
 	wg sync.WaitGroup
 }
@@ -151,23 +267,49 @@ func NewOrchestrator(
 	opts ...OrchestratorOption,
 ) *Orchestrator {
 	o := &Orchestrator{
-		cfg:       cfg,
-		store:     store,
-		blobs:     blobs,
-		engine:    engine,
-		flaky:     NewFlakyDetector(defaultFlakyLookback),
-		providers: make(map[RunnerKind]SandboxProvider),
-		nowFn:     func() time.Time { return time.Now().UTC() },
+		cfg:                 cfg,
+		store:               store,
+		blobs:               blobs,
+		engine:              engine,
+		flaky:               NewFlakyDetector(defaultFlakyLookback),
+		defaultEgressPolicy: domain.NetworkPolicyNone,
+		providers:           make(map[RunnerKind]SandboxProvider),
+		nowFn:               func() time.Time { return time.Now().UTC() },
+	}
+	if cfg != nil {
+		o.defaultRunner = strings.TrimSpace(cfg.VerifyRunner)
+		o.defaultEgressPolicy = ParseConfigEgressPolicy(cfg.VerifyEgressPolicy)
+		if len(cfg.VerifyEgressAllowlist) > 0 {
+			o.defaultEgressAllowlist = append([]string(nil), cfg.VerifyEgressAllowlist...)
+		}
+		o.baseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+		o.defaultWebhookURL = strings.TrimSpace(cfg.VerifyWebhookURL)
+		o.webhookSecret = strings.TrimSpace(cfg.VerifyWebhookSecret)
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(o)
 		}
 	}
+	if o.quotaStore == nil && store != nil {
+		if qs, ok := store.(domain.QuotaStore); ok {
+			o.quotaStore = qs
+		}
+	}
 	if len(providers) == 0 {
 		o.providers[RunnerRootlessContainer] = NewRootlessContainerProvider(blobs, WithContainerEngine(engine), WithContainerConfig(cfg))
 		o.providers[RunnerDagger] = NewDaggerProvider(blobs, WithDaggerEngine(engine), WithDaggerConfig(cfg))
-		wh := NewExternalWebhookProvider(blobs)
+		var whOpts []WebhookOption
+		if o.defaultWebhookURL != "" {
+			whOpts = append(whOpts, WithWebhookURL(o.defaultWebhookURL))
+		}
+		if o.baseURL != "" {
+			whOpts = append(whOpts, WithCallbackBaseURL(o.baseURL))
+		}
+		if o.webhookSecret != "" {
+			whOpts = append(whOpts, WithWebhookSecret(o.webhookSecret))
+		}
+		wh := NewExternalWebhookProvider(blobs, whOpts...)
 		o.providers[RunnerExternalWebhook] = wh
 		o.webhook = wh
 	} else {
@@ -177,11 +319,17 @@ func NewOrchestrator(
 			}
 			o.providers[k] = p
 			if wh, ok := p.(*ExternalWebhookProvider); ok {
+				wh.setDefaultsIfEmpty(o.baseURL, o.defaultWebhookURL)
 				o.webhook = wh
 			}
 		}
 	}
 	return o
+}
+
+// AttestationSigner returns the configured in-toto DSSE signer, or nil if attestation signing is disabled.
+func (o *Orchestrator) AttestationSigner() *AttestationSigner {
+	return o.signer
 }
 
 // Provider returns the registered SandboxProvider for kind, if present.
@@ -210,7 +358,11 @@ func (o *Orchestrator) Trigger(ctx context.Context, req TriggerRequest) (*Trigge
 
 	runnerKind := req.RunnerKind
 	if runnerKind == "" {
-		runnerKind = RunnerRootlessContainer
+		if dr := strings.TrimSpace(o.defaultRunner); dr != "" {
+			runnerKind = RunnerKind(dr)
+		} else {
+			runnerKind = RunnerRootlessContainer
+		}
 	}
 	if !runnerKind.Valid() {
 		return nil, fmt.Errorf("%w: invalid runner_kind %q", domain.ErrInvalidInput, runnerKind)
@@ -263,9 +415,39 @@ func (o *Orchestrator) Trigger(ctx context.Context, req TriggerRequest) (*Trigge
 		return nil, fmt.Errorf("%w: revision %s does not belong to change %s", domain.ErrInvalidInput, revID, change.ID)
 	}
 
+	tokenID := strings.TrimSpace(req.TriggeredByTokenID)
+	if tokenID == "" && req.Claims != nil {
+		tokenID = strings.TrimSpace(req.Claims.TokenID)
+	}
+	var tokRec *domain.CapabilityToken
+	if tokenID != "" {
+		if loaded, tErr := o.store.GetTokenByID(ctx, tokenID); tErr == nil && loaded != nil {
+			tokRec = loaded
+		}
+	}
+
 	tainted := req.TaintedOrigin || change.TaintedOrigin || rev.TaintedOrigin || (req.Claims != nil && req.Claims.IsTainted())
 	netMode := req.NetworkMode
-	if netMode == "" || tainted || netMode != NetworkAllowlistProxy {
+	if netMode == "" {
+		netMode = NetworkModeFromDomain(o.defaultEgressPolicy)
+		// If default policy was allowlist_proxy and DB token is already tainted, downgrade cleanly before auth.
+		if tokRec != nil && tokRec.TaintState.IsTainted() {
+			tainted = true
+		}
+	}
+	if tainted || netMode != NetworkAllowlistProxy {
+		netMode = NetworkNone
+	}
+
+	allowlist := sanitizeAllowlist(req.EgressAllowlist)
+	if len(allowlist) == 0 {
+		allowlist = sanitizeAllowlist(o.defaultEgressAllowlist)
+	}
+	if tainted {
+		allowlist = nil
+	}
+	if netMode == NetworkAllowlistProxy && len(allowlist) == 0 {
+		// Fail closed when allowlist_proxy is selected without any allowlist rules.
 		netMode = NetworkNone
 	}
 
@@ -281,7 +463,7 @@ func (o *Orchestrator) Trigger(ctx context.Context, req TriggerRequest) (*Trigge
 			})
 			tainted = tainted || req.Claims.IsTainted()
 			if authErr != nil {
-				if !errors.Is(authErr, domain.ErrBudgetExceeded) {
+				if !errors.Is(authErr, domain.ErrBudgetExceeded) && !errors.Is(authErr, domain.ErrQuotaSandboxExceeded) {
 					return nil, authErr
 				}
 				if coalesced, ok := o.tryCoalesce(ctx, req.Claims, change, rev, stack, targetSuite, req.ForceBypassDebounce, policy.DebounceWindowSec); ok {
@@ -308,10 +490,27 @@ func (o *Orchestrator) Trigger(ctx context.Context, req TriggerRequest) (*Trigge
 
 	if tainted {
 		netMode = NetworkNone
+		allowlist = nil
 	}
 
 	if coalesced, ok := o.tryCoalesce(ctx, req.Claims, change, rev, stack, targetSuite, req.ForceBypassDebounce, policy.DebounceWindowSec); ok {
 		return coalesced, nil
+	}
+
+	// Enforce concurrent sandbox limit when configured on request or capability token.
+	maxConcurrent := req.MaxConcurrentSandboxes
+	if maxConcurrent <= 0 && tokRec != nil && tokRec.MaxConcurrentSandboxes > 0 {
+		maxConcurrent = tokRec.MaxConcurrentSandboxes
+	}
+	if tokenID != "" && maxConcurrent > 0 && o.quotaStore != nil {
+		active, qErr := o.quotaStore.CountActiveVerificationsForToken(ctx, tokenID)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if active >= maxConcurrent {
+			o.recordSandboxQuotaAudit(ctx, stack.RepoID, tokenID, req, active, maxConcurrent)
+			return nil, fmt.Errorf("%w: token %s already has %d/%d active sandboxes", domain.ErrQuotaSandboxExceeded, tokenID, active, maxConcurrent)
+		}
 	}
 
 	cmd := append([]string(nil), req.Command...)
@@ -355,6 +554,7 @@ func (o *Orchestrator) Trigger(ctx context.Context, req TriggerRequest) (*Trigge
 		Status:             domain.VerificationPending,
 		TriggeredByUserID:  userID,
 		TriggeredByAgentID: agentID,
+		TriggeredByTokenID: nonEmptyPtr(tokenID),
 		EnvironmentDigest:  "pending",
 		NetworkPolicy:      netMode.ToDomain(),
 		Command:            cmd,
@@ -369,7 +569,7 @@ func (o *Orchestrator) Trigger(ctx context.Context, req TriggerRequest) (*Trigge
 		return nil, err
 	}
 
-	o.appendTriggerAudit(ctx, stack.RepoID, bundleID, userID, agentID, req, targetSuite)
+	o.appendTriggerAudit(ctx, stack.RepoID, bundleID, userID, agentID, tokenID, runnerKind, req, targetSuite)
 
 	spec := SandboxSpec{
 		RunID:            bundleID,
@@ -383,7 +583,7 @@ func (o *Orchestrator) Trigger(ctx context.Context, req TriggerRequest) (*Trigge
 		Command:          cmd,
 		EnvVars:          req.EnvVars,
 		NetworkMode:      netMode,
-		EgressAllowlist:  req.EgressAllowlist,
+		EgressAllowlist:  allowlist,
 		CPUCores:         req.CPUCores,
 		MemoryMB:         req.MemoryMB,
 		Timeout:          req.Timeout,
@@ -527,6 +727,10 @@ func (o *Orchestrator) runProviderLifecycle(
 		domainArtifacts = []domain.VerificationArtifact{}
 	}
 
+	parsedDiags, parsedCov := o.parseReportArtifacts(ctx, collected)
+	staticChecks := SummarizeDiagnosticsAsStaticChecks(parsedDiags)
+	covDeltaPayload, covDeltaPct := o.resolveCoverageMetrics(ctx, bundle, parsedCov, nil)
+
 	meta := BundleSummaryMeta{
 		TargetSuite:       targetSuite,
 		AffectedPathsOnly: affectedPathsOnly,
@@ -537,7 +741,8 @@ func (o *Orchestrator) runProviderLifecycle(
 			Failed:         boolToCount(!passed),
 			AffectedSubset: affectedPathsOnly,
 		},
-		CoverageDelta: &CoverageDeltaPayload{Available: false},
+		CoverageDelta: covDeltaPayload,
+		StaticChecks:  staticChecks,
 		Flaky:         &assess.Report,
 	}
 	metaRaw, _ := json.Marshal(meta)
@@ -551,6 +756,7 @@ func (o *Orchestrator) runProviderLifecycle(
 	bundle.TestsTotal = 1
 	bundle.TestsPassed = boolToCount(passed)
 	bundle.TestsFailed = boolToCount(!passed)
+	bundle.CoverageDeltaPct = covDeltaPct
 	bundle.FlakyTests = nonNilSlice(assess.FlakyTestNames)
 	bundle.SASTSummaryJSON = string(metaRaw)
 	bundle.StdoutBlobSHA256 = nonEmptyPtr(res.StdoutBlobSHA256)
@@ -558,9 +764,15 @@ func (o *Orchestrator) runProviderLifecycle(
 	bundle.StderrBlobSHA256 = nonEmptyPtr(res.StderrBlobSHA256)
 	bundle.StderrSizeBytes = res.StderrSizeBytes
 	bundle.Artifacts = domainArtifacts
+	bundle.Diagnostics = parsedDiags
+	bundle.CoverageReport = parsedCov
 	bundle.StartedAt = &startedStr
 	bundle.FinishedAt = &finishedStr
 	bundle.UpdatedAt = finishedStr
+
+	if err := o.attachAttestation(ctx, bundle, spec.JJChangeID); err != nil {
+		return bundle, err
+	}
 
 	if err := o.store.UpdateVerificationBundleStatus(ctx, bundle); err != nil {
 		return bundle, err
@@ -569,8 +781,13 @@ func (o *Orchestrator) runProviderLifecycle(
 	return bundle, nil
 }
 
+// IngestResult is an alias for IngestBundle supporting callers using IngestPayload/IngestResult naming.
+func (o *Orchestrator) IngestResult(ctx context.Context, req IngestPayload) (*domain.VerificationBundle, error) {
+	return o.IngestBundle(ctx, req)
+}
+
 // IngestBundle validates an external callback token (if provided) and updates a pending bundle
-// with final verification metrics, blobs, and Flaky classification.
+// with final verification metrics, blobs, SARIF/Cobertura reports, Flaky classification, and DSSE attestation.
 func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*domain.VerificationBundle, error) {
 	if o.store == nil || o.blobs == nil {
 		return nil, fmt.Errorf("%w: orchestrator requires store and blob store", domain.ErrInvalidInput)
@@ -593,6 +810,34 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 		if err := o.webhook.ConsumeCallbackToken(bundle.ID, bundle.RepoID, req.CallbackToken); err != nil {
 			return nil, err
 		}
+	}
+
+	// Parse optional inline SARIF 2.1.0 and Cobertura XML payloads before mutating blobs/DB.
+	var diagnostics []domain.DiagnosticAnnotation
+	if len(req.Diagnostics) > 0 {
+		diagnostics = append(diagnostics, req.Diagnostics...)
+	}
+	sarifRaw := bytes.TrimSpace(req.SARIFJSON)
+	if len(sarifRaw) > 0 && !bytes.Equal(sarifRaw, []byte("null")) {
+		parsed, pErr := ParseSARIF(sarifRaw)
+		if pErr != nil {
+			return nil, pErr
+		}
+		diagnostics = append(diagnostics, parsed...)
+	}
+
+	var covReport *domain.CoverageReport
+	if req.CoverageReport != nil {
+		cp := cloneCoverageReport(req.CoverageReport)
+		covReport = cp
+	}
+	coberturaTrimmed := strings.TrimSpace(req.CoberturaXML)
+	if coberturaTrimmed != "" {
+		parsed, pErr := ParseCobertura([]byte(coberturaTrimmed))
+		if pErr != nil {
+			return nil, pErr
+		}
+		covReport = parsed
 	}
 
 	nowStr := domain.FormatUTC(o.nowFn())
@@ -625,6 +870,34 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 			}
 		}
 	}
+
+	if len(sarifRaw) > 0 && !bytes.Equal(sarifRaw, []byte("null")) {
+		sha, sz, pErr := o.blobs.PutBlob(ctx, bytes.NewReader(sarifRaw))
+		if pErr != nil {
+			return nil, pErr
+		}
+		domainArtifacts = append(domainArtifacts, domain.VerificationArtifact{
+			Kind:       ArtifactKindSARIF,
+			BlobSHA256: sha,
+			SizeBytes:  sz,
+			MimeType:   "application/sarif+json",
+			URI:        "verset://blobs/sha256/" + sha,
+		})
+	}
+	if coberturaTrimmed != "" {
+		sha, sz, pErr := o.blobs.PutBlob(ctx, strings.NewReader(coberturaTrimmed))
+		if pErr != nil {
+			return nil, pErr
+		}
+		domainArtifacts = append(domainArtifacts, domain.VerificationArtifact{
+			Kind:       ArtifactKindCobertura,
+			BlobSHA256: sha,
+			SizeBytes:  sz,
+			MimeType:   "application/xml",
+			URI:        "verset://blobs/sha256/" + sha,
+		})
+	}
+
 	for _, art := range req.Artifacts {
 		sha, sz, pErr := o.blobs.PutBlob(ctx, bytes.NewReader(art.Content))
 		if pErr != nil {
@@ -645,6 +918,18 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 			MimeType:   mime,
 			URI:        uri,
 		})
+
+		// Auto-parse uploaded SARIF/Cobertura artifacts when inline payloads were not supplied.
+		if isSARIFArtifact(art.Kind, mime) && len(sarifRaw) == 0 && len(art.Content) > 0 {
+			if parsed, err := ParseSARIF(art.Content); err == nil {
+				diagnostics = append(diagnostics, parsed...)
+			}
+		}
+		if isCoberturaArtifact(art.Kind, mime) && covReport == nil && len(art.Content) > 0 {
+			if parsed, err := ParseCobertura(art.Content); err == nil {
+				covReport = parsed
+			}
+		}
 	}
 	if domainArtifacts == nil {
 		domainArtifacts = []domain.VerificationArtifact{}
@@ -673,6 +958,12 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 	flakyNames := mergeUniqueStrings(req.FlakyTestNames, assess.FlakyTestNames)
 	assess.Report.FlakyTestNames = flakyNames
 
+	staticChecks := req.StaticChecks
+	if len(staticChecks) == 0 && len(diagnostics) > 0 {
+		staticChecks = SummarizeDiagnosticsAsStaticChecks(diagnostics)
+	}
+	covDeltaPayload, effectiveCovDelta := o.resolveCoverageMetrics(ctx, bundle, covReport, req.CoverageDeltaPct)
+
 	meta := BundleSummaryMeta{
 		TargetSuite: suite,
 		TestSummary: &TestSummaryPayload{
@@ -682,12 +973,9 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 			Skipped:     req.TestsSkipped,
 			FailedTests: req.FailedTests,
 		},
-		CoverageDelta: &CoverageDeltaPayload{
-			Available: req.CoverageDeltaPct != nil,
-			DeltaPct:  req.CoverageDeltaPct,
-		},
-		StaticChecks: req.StaticChecks,
-		Flaky:        &assess.Report,
+		CoverageDelta: covDeltaPayload,
+		StaticChecks:  staticChecks,
+		Flaky:         &assess.Report,
 	}
 	metaRaw, _ := json.Marshal(meta)
 
@@ -705,7 +993,7 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 	bundle.TestsPassed = req.TestsPassed
 	bundle.TestsFailed = req.TestsFailed
 	bundle.TestsSkipped = req.TestsSkipped
-	bundle.CoverageDeltaPct = req.CoverageDeltaPct
+	bundle.CoverageDeltaPct = effectiveCovDelta
 	bundle.FlakyTests = nonNilSlice(flakyNames)
 	bundle.SASTSummaryJSON = string(metaRaw)
 	bundle.StdoutBlobSHA256 = stdoutSHA
@@ -713,6 +1001,8 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 	bundle.StderrBlobSHA256 = stderrSHA
 	bundle.StderrSizeBytes = stderrSize
 	bundle.Artifacts = domainArtifacts
+	bundle.Diagnostics = diagnostics
+	bundle.CoverageReport = covReport
 	if req.ExternalRunURL != nil {
 		bundle.ExternalRunURL = req.ExternalRunURL
 	}
@@ -727,6 +1017,10 @@ func (o *Orchestrator) IngestBundle(ctx context.Context, req IngestRequest) (*do
 		bundle.FinishedAt = &nowStr
 	}
 	bundle.UpdatedAt = nowStr
+
+	if err := o.attachAttestation(ctx, bundle, ""); err != nil {
+		return nil, err
+	}
 
 	if err := o.store.UpdateVerificationBundleStatus(ctx, bundle); err != nil {
 		return nil, err
@@ -870,16 +1164,12 @@ func (o *Orchestrator) remainingRuns(ctx context.Context, claims *domain.TokenCl
 	return rem
 }
 
-func (o *Orchestrator) appendTriggerAudit(ctx context.Context, repoID, bundleID string, userID, agentID *string, req TriggerRequest, targetSuite string) {
-	var tokID *string
-	if req.Claims != nil && req.Claims.TokenID != "" {
-		id := req.Claims.TokenID
-		tokID = &id
-	}
+func (o *Orchestrator) appendTriggerAudit(ctx context.Context, repoID, bundleID string, userID, agentID *string, tokenID string, runnerKind RunnerKind, req TriggerRequest, targetSuite string) {
+	tokID := nonEmptyPtr(tokenID)
 	metaRaw, _ := json.Marshal(map[string]any{
 		"target_suite":        targetSuite,
 		"affected_paths_only": req.AffectedPathsOnly,
-		"runner_kind":         req.RunnerKind,
+		"runner_kind":         runnerKind,
 	})
 	_ = o.store.AppendAuditEvent(ctx, &domain.AuditEvent{
 		ID:                domain.MustNewID(),
@@ -897,6 +1187,169 @@ func (o *Orchestrator) appendTriggerAudit(ctx context.Context, repoID, bundleID 
 		MetadataJSON:      string(metaRaw),
 		CreatedAt:         domain.FormatUTC(o.nowFn()),
 	})
+}
+
+func (o *Orchestrator) recordSandboxQuotaAudit(ctx context.Context, repoID, tokenID string, req TriggerRequest, active, limit int) {
+	metaRaw, _ := json.Marshal(map[string]any{
+		"quota_kind": "max_concurrent_sandboxes",
+		"active":     active,
+		"limit":      limit,
+	})
+	_ = o.store.AppendAuditEvent(ctx, &domain.AuditEvent{
+		ID:                domain.MustNewID(),
+		RepoID:            &repoID,
+		ActorUserID:       req.TriggeredByUserID,
+		ActorAgentID:      req.TriggeredByAgentID,
+		CapabilityTokenID: nonEmptyPtr(tokenID),
+		EventType:         "verify.quota_exceeded",
+		Severity:          domain.AuditSeverityWarning,
+		ResourceType:      "verification_bundle",
+		Outcome:           domain.AuditOutcomeDenied,
+		ClientIP:          nonEmptyPtr(req.ClientIP),
+		RequestID:         nonEmptyPtr(req.RequestID),
+		MetadataJSON:      string(metaRaw),
+		CreatedAt:         domain.FormatUTC(o.nowFn()),
+	})
+}
+
+func (o *Orchestrator) attachAttestation(ctx context.Context, bundle *domain.VerificationBundle, changeIDHint string) error {
+	if o.signer == nil || o.blobs == nil || bundle == nil {
+		return nil
+	}
+	var repo *domain.Repository
+	if o.store != nil {
+		if r, err := o.store.GetRepositoryByID(ctx, bundle.RepoID); err == nil {
+			repo = r
+		}
+	}
+	changeRef := strings.TrimSpace(changeIDHint)
+	if changeRef == "" && o.store != nil {
+		if ch, err := o.store.GetChangeByID(ctx, bundle.ChangeID); err == nil && ch != nil && strings.TrimSpace(ch.JJChangeID) != "" {
+			changeRef = ch.JJChangeID
+		}
+	}
+	if changeRef == "" {
+		changeRef = bundle.ChangeID
+	}
+
+	envelope, err := o.signer.SignVerificationBundle(repo, bundle, changeRef, bundle.TreeSHA)
+	if err != nil {
+		return fmt.Errorf("verify: sign verification bundle attestation: %w", err)
+	}
+	sha, _, err := o.blobs.PutBlob(ctx, bytes.NewReader(envelope))
+	if err != nil {
+		return fmt.Errorf("verify: persist verification attestation blob: %w", err)
+	}
+	bundle.AttestationFormat = domain.AttestationInTotoDSSEV1
+	bundle.AttestationBlobSHA256 = &sha
+	return nil
+}
+
+func (o *Orchestrator) parseReportArtifacts(ctx context.Context, collected []ArtifactBlob) ([]domain.DiagnosticAnnotation, *domain.CoverageReport) {
+	if o.blobs == nil || len(collected) == 0 {
+		return nil, nil
+	}
+	var (
+		diagnostics []domain.DiagnosticAnnotation
+		covReport   *domain.CoverageReport
+	)
+	for _, a := range collected {
+		if strings.TrimSpace(a.SHA256) == "" {
+			continue
+		}
+		isSARIF := isSARIFArtifact(a.Kind, a.MimeType)
+		isCob := isCoberturaArtifact(a.Kind, a.MimeType)
+		if !isSARIF && !isCob {
+			continue
+		}
+		rc, _, err := o.blobs.OpenBlob(ctx, a.SHA256)
+		if err != nil {
+			continue
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(rc, maxWorkspaceReportBytes))
+		_ = rc.Close()
+		if rErr != nil || len(raw) == 0 {
+			continue
+		}
+		if isSARIF {
+			if parsed, pErr := ParseSARIF(raw); pErr == nil {
+				diagnostics = append(diagnostics, parsed...)
+			}
+		}
+		if isCob && covReport == nil {
+			if parsed, pErr := ParseCobertura(raw); pErr == nil {
+				covReport = parsed
+			}
+		}
+	}
+	return diagnostics, covReport
+}
+
+func (o *Orchestrator) resolveCoverageMetrics(
+	ctx context.Context,
+	bundle *domain.VerificationBundle,
+	covReport *domain.CoverageReport,
+	explicitDelta *float64,
+) (*CoverageDeltaPayload, *float64) {
+	if covReport == nil {
+		return &CoverageDeltaPayload{
+			Available: explicitDelta != nil,
+			DeltaPct:  explicitDelta,
+		}, explicitDelta
+	}
+
+	after := covReport.LineRatePct
+	var before *float64
+	if covReport.BaseLineRatePct != nil {
+		b := *covReport.BaseLineRatePct
+		before = &b
+	} else if o.store != nil && bundle != nil {
+		if prev := o.findBaselineCoveragePct(ctx, bundle); prev != nil {
+			before = prev
+			covReport.BaseLineRatePct = prev
+		}
+	}
+
+	var delta *float64
+	if explicitDelta != nil {
+		d := *explicitDelta
+		delta = &d
+		covReport.DeltaPct = &d
+	} else if covReport.DeltaPct != nil {
+		d := *covReport.DeltaPct
+		delta = &d
+	} else if before != nil {
+		d := math.Round((after-*before)*100) / 100
+		delta = &d
+		covReport.DeltaPct = &d
+	}
+
+	return &CoverageDeltaPayload{
+		Available:     true,
+		LinePctBefore: before,
+		LinePctAfter:  &after,
+		DeltaPct:      delta,
+	}, delta
+}
+
+func (o *Orchestrator) findBaselineCoveragePct(ctx context.Context, current *domain.VerificationBundle) *float64 {
+	if o.store == nil || current == nil || current.ChangeID == "" {
+		return nil
+	}
+	prior, err := o.store.ListVerificationBundlesByChange(ctx, current.ChangeID)
+	if err != nil {
+		return nil
+	}
+	for _, b := range prior {
+		if b.ID == current.ID || b.Status == domain.VerificationPending {
+			continue
+		}
+		if b.CoverageReport != nil {
+			pct := b.CoverageReport.LineRatePct
+			return &pct
+		}
+	}
+	return nil
 }
 
 func (o *Orchestrator) appendCompletedAudit(ctx context.Context, bundle *domain.VerificationBundle, eventType string) {
@@ -967,6 +1420,38 @@ func cloneVerificationBundle(b *domain.VerificationBundle) *domain.VerificationB
 	}
 	if b.Artifacts != nil {
 		cp.Artifacts = append([]domain.VerificationArtifact(nil), b.Artifacts...)
+	}
+	if b.Diagnostics != nil {
+		cp.Diagnostics = append([]domain.DiagnosticAnnotation(nil), b.Diagnostics...)
+	}
+	if b.CoverageReport != nil {
+		cp.CoverageReport = cloneCoverageReport(b.CoverageReport)
+	}
+	return &cp
+}
+
+func cloneCoverageReport(cr *domain.CoverageReport) *domain.CoverageReport {
+	if cr == nil {
+		return nil
+	}
+	cp := *cr
+	if cr.BaseLineRatePct != nil {
+		v := *cr.BaseLineRatePct
+		cp.BaseLineRatePct = &v
+	}
+	if cr.DeltaPct != nil {
+		v := *cr.DeltaPct
+		cp.DeltaPct = &v
+	}
+	if cr.Files != nil {
+		cp.Files = make([]domain.FileCoverage, len(cr.Files))
+		for i, f := range cr.Files {
+			fc := f
+			if f.UncoveredLines != nil {
+				fc.UncoveredLines = append([]int(nil), f.UncoveredLines...)
+			}
+			cp.Files[i] = fc
+		}
 	}
 	return &cp
 }

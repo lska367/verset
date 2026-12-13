@@ -198,6 +198,9 @@ func (p *DaggerProvider) Execute(ctx context.Context, lease *SandboxLease, spec 
 	if blobErr != nil {
 		return nil, blobErr
 	}
+	if reportArts := collectWorkspaceReportArtifacts(ctx, p.blobs, state.workspaceDir); len(reportArts) > 0 {
+		artifacts = append(artifacts, reportArts...)
+	}
 
 	p.mu.Lock()
 	if cur, exists := p.leases[lease.LeaseID]; exists {

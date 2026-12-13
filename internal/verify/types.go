@@ -63,6 +63,25 @@ func (m NetworkMode) ToDomain() domain.NetworkPolicy {
 	return domain.NetworkPolicyNone
 }
 
+// NetworkModeFromDomain converts domain.NetworkPolicy to verify.NetworkMode.
+func NetworkModeFromDomain(p domain.NetworkPolicy) NetworkMode {
+	if p == domain.NetworkPolicyAllowlistProxy {
+		return NetworkAllowlistProxy
+	}
+	return NetworkNone
+}
+
+// ParseConfigEgressPolicy maps VERSET_VERIFY_EGRESS_POLICY strings ("deny_all", "none", "allowlist",
+// "allowlist_proxy") into domain.NetworkPolicy, failing closed to domain.NetworkPolicyNone.
+func ParseConfigEgressPolicy(raw string) domain.NetworkPolicy {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "allowlist", "allowlist_proxy":
+		return domain.NetworkPolicyAllowlistProxy
+	default:
+		return domain.NetworkPolicyNone
+	}
+}
+
 // SandboxSpec defines an isolated verification run against a clean exported tree_sha workspace.
 type SandboxSpec struct {
 	RunID            string            `json:"run_id"`
@@ -224,9 +243,11 @@ type BundlePayload struct {
 	CoverageDelta       CoverageDeltaPayload      `json:"coverage_delta"`
 	StaticChecks        []StaticCheckResult       `json:"static_checks,omitempty"`
 	Flaky               FlakyReportPayload        `json:"flaky"`
-	Artifacts           []BundleArtifactPayload   `json:"artifacts"`
-	AttestationFormat   domain.AttestationFormat  `json:"attestation_format"`
-	AttestationBlobSHA  *string                   `json:"attestation_blob_sha256"`
+	Artifacts           []BundleArtifactPayload        `json:"artifacts"`
+	Diagnostics         []domain.DiagnosticAnnotation  `json:"diagnostics,omitempty"`
+	CoverageReport      *domain.CoverageReport         `json:"coverage_report,omitempty"`
+	AttestationFormat   domain.AttestationFormat       `json:"attestation_format"`
+	AttestationBlobSHA  *string                        `json:"attestation_blob_sha256"`
 }
 
 // EnsureSafeWorkspace validates spec.WorkspaceDir or exports a clean snapshot of spec.TreeSHA

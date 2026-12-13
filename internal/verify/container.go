@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +68,38 @@ func WithContainerReadOnlyCacheDir(hostDir string) ContainerOption {
 	}
 }
 
+// WithContainerProxyBindAddr overrides the bind address for ephemeral allowlist proxies (default "127.0.0.1:0").
+func WithContainerProxyBindAddr(addr string) ContainerOption {
+	return func(p *RootlessContainerProvider) {
+		if strings.TrimSpace(addr) != "" {
+			p.proxyBindAddr = strings.TrimSpace(addr)
+		}
+	}
+}
+
+// WithContainerProxyHost overrides the hostname advertised to containers in HTTP_PROXY/HTTPS_PROXY
+// (e.g., "host.containers.internal" or "10.0.2.2" for rootless slirp4netns). Defaults to the bound proxy host.
+func WithContainerProxyHost(host string) ContainerOption {
+	return func(p *RootlessContainerProvider) {
+		p.proxyAdvertiseHost = strings.TrimSpace(host)
+	}
+}
+
+// WithContainerProxyNetwork overrides the container `--network=...` value used when an active
+// allowlist proxy is running.
+func WithContainerProxyNetwork(networkArg string) ContainerOption {
+	return func(p *RootlessContainerProvider) {
+		p.proxyNetwork = strings.TrimSpace(networkArg)
+	}
+}
+
+// WithContainerProxyOptions appends custom EgressProxyOption values to ephemeral proxies.
+func WithContainerProxyOptions(opts ...EgressProxyOption) ContainerOption {
+	return func(p *RootlessContainerProvider) {
+		p.proxyOpts = append(p.proxyOpts, opts...)
+	}
+}
+
 type containerLeaseState struct {
 	lease        *SandboxLease
 	workspaceDir string
@@ -78,12 +111,16 @@ type containerLeaseState struct {
 // RootlessContainerProvider implements SandboxProvider using Rootless Podman or Docker CLI
 // with strict rootfs, tmpfs, capability-drop, PID/memory/CPU, and default network=none isolation.
 type RootlessContainerProvider struct {
-	bin          string
-	cfg          *config.Config
-	blobs        domain.BlobStore
-	engine       jjengine.Engine
-	defaultImage string
-	roCacheDir   string
+	bin                string
+	cfg                *config.Config
+	blobs              domain.BlobStore
+	engine             jjengine.Engine
+	defaultImage       string
+	roCacheDir         string
+	proxyBindAddr      string
+	proxyAdvertiseHost string
+	proxyNetwork       string
+	proxyOpts          []EgressProxyOption
 
 	mu     sync.Mutex
 	leases map[string]*containerLeaseState
@@ -174,7 +211,39 @@ func (p *RootlessContainerProvider) Execute(ctx context.Context, lease *SandboxL
 		return nil, fmt.Errorf("%w: sandbox command is required", domain.ErrInvalidInput)
 	}
 
-	args := p.buildHardenedArgs(state, spec)
+	var (
+		activeProxy  *EgressAllowlistProxy
+		proxyURL     string
+		egressNotice string
+	)
+	if spec.NetworkMode == NetworkAllowlistProxy {
+		switch {
+		case spec.TaintedOrigin:
+			// Sticky Lethal Trifecta downgrade: tainted sessions always fail closed with --network=none.
+			egressNotice = "[verset] egress allowlist_proxy denied: tainted origin; enforced --network=none\n"
+		case len(sanitizeAllowlist(spec.EgressAllowlist)) == 0:
+			// Never omit --network=none when allowlist is empty: fail closed.
+			egressNotice = "[verset] egress allowlist_proxy denied: empty egress allowlist; enforced --network=none\n"
+		default:
+			opts := make([]EgressProxyOption, 0, len(p.proxyOpts)+1)
+			if p.proxyBindAddr != "" {
+				opts = append(opts, WithEgressBindAddr(p.proxyBindAddr))
+			}
+			opts = append(opts, p.proxyOpts...)
+			proxy, err := NewEgressAllowlistProxy(spec.EgressAllowlist, opts...)
+			if err != nil {
+				return nil, fmt.Errorf("verify: egress allowlist proxy unavailable (fail-closed): %w", err)
+			}
+			if err := proxy.Start(); err != nil {
+				return nil, fmt.Errorf("verify: egress allowlist proxy unavailable (fail-closed): %w", err)
+			}
+			activeProxy = proxy
+			defer func() { _ = activeProxy.Close() }()
+			proxyURL = p.resolveContainerProxyURL(activeProxy)
+		}
+	}
+
+	args := p.buildHardenedArgs(state, spec, proxyURL)
 	timeout := spec.Timeout
 	if timeout <= 0 {
 		timeout = defaultContainerTimeout
@@ -190,6 +259,16 @@ func (p *RootlessContainerProvider) Execute(ctx context.Context, lease *SandboxL
 	start := time.Now()
 	runErr := cmd.Run()
 	duration := time.Since(start)
+
+	if activeProxy != nil {
+		_ = activeProxy.Close()
+		if denied := activeProxy.DeniedCount(); denied > 0 {
+			egressNotice += fmt.Sprintf("[verset] egress proxy denied %d request(s): %s\n", denied, strings.Join(activeProxy.DeniedTargets(), ", "))
+		}
+	}
+	if egressNotice != "" {
+		stderrBuf.WriteString(egressNotice)
+	}
 
 	exitCode := 0
 	timedOut := false
@@ -211,6 +290,9 @@ func (p *RootlessContainerProvider) Execute(ctx context.Context, lease *SandboxL
 	if blobErr != nil {
 		return nil, blobErr
 	}
+	if reportArts := collectWorkspaceReportArtifacts(ctx, p.blobs, state.workspaceDir); len(reportArts) > 0 {
+		artifacts = append(artifacts, reportArts...)
+	}
 
 	p.mu.Lock()
 	if cur, exists := p.leases[lease.LeaseID]; exists {
@@ -230,7 +312,23 @@ func (p *RootlessContainerProvider) Execute(ctx context.Context, lease *SandboxL
 	}, nil
 }
 
-func (p *RootlessContainerProvider) buildHardenedArgs(state *containerLeaseState, spec SandboxSpec) []string {
+func (p *RootlessContainerProvider) resolveContainerProxyURL(proxy *EgressAllowlistProxy) string {
+	if proxy == nil {
+		return ""
+	}
+	addr := proxy.Addr()
+	if addr == "" {
+		return ""
+	}
+	if p.proxyAdvertiseHost != "" {
+		if _, port, err := net.SplitHostPort(addr); err == nil && port != "" {
+			return "http://" + net.JoinHostPort(p.proxyAdvertiseHost, port)
+		}
+	}
+	return proxy.ProxyURL()
+}
+
+func (p *RootlessContainerProvider) buildHardenedArgs(state *containerLeaseState, spec SandboxSpec, activeProxyURL string) []string {
 	cpus := spec.CPUCores
 	if cpus <= 0 {
 		cpus = defaultContainerCPUs
@@ -240,9 +338,15 @@ func (p *RootlessContainerProvider) buildHardenedArgs(state *containerLeaseState
 		memMB = defaultContainerMemMB
 	}
 
-	effectiveNet := spec.NetworkMode
-	if effectiveNet == "" || spec.TaintedOrigin || effectiveNet != NetworkAllowlistProxy {
-		effectiveNet = NetworkNone
+	// Fail-closed invariant: NEVER omit --network=none unless allowlist_proxy is explicitly
+	// requested, the session is NOT tainted, allowlist is non-empty, AND an active proxy is running.
+	proxyURL := strings.TrimSpace(activeProxyURL)
+	effectiveNet := NetworkNone
+	if spec.NetworkMode == NetworkAllowlistProxy &&
+		!spec.TaintedOrigin &&
+		len(sanitizeAllowlist(spec.EgressAllowlist)) > 0 &&
+		proxyURL != "" {
+		effectiveNet = NetworkAllowlistProxy
 	}
 
 	args := []string{
@@ -258,6 +362,15 @@ func (p *RootlessContainerProvider) buildHardenedArgs(state *containerLeaseState
 	}
 	if effectiveNet == NetworkNone {
 		args = append(args, "--network=none")
+	} else {
+		// Restrict container networking cleanly to reach the ephemeral host allowlist proxy.
+		if p.proxyNetwork != "" {
+			args = append(args, "--network="+p.proxyNetwork)
+		} else if strings.Contains(strings.ToLower(filepath.Base(p.bin)), "docker") {
+			args = append(args, "--add-host=host.docker.internal:host-gateway")
+		} else {
+			args = append(args, "--network=slirp4netns:allow_host_loopback=true")
+		}
 	}
 
 	args = append(args, "-v", state.workspaceDir+":/workspace:rw", "-w", "/workspace")
@@ -267,11 +380,23 @@ func (p *RootlessContainerProvider) buildHardenedArgs(state *containerLeaseState
 	}
 
 	filteredEnv := FilterEnvVars(spec.EnvVars, spec.TaintedOrigin)
+	// Strip any caller-provided proxy variables so the sandbox cannot override Verset egress policy.
+	for _, proxyKey := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		delete(filteredEnv, proxyKey)
+	}
 	if _, hasHome := filteredEnv["HOME"]; !hasHome {
 		filteredEnv["HOME"] = "/tmp"
 	}
 	if spec.TaintedOrigin {
 		filteredEnv["VERSET_TAINTED_ORIGIN"] = "1"
+	}
+	if effectiveNet == NetworkAllowlistProxy {
+		filteredEnv["HTTP_PROXY"] = proxyURL
+		filteredEnv["HTTPS_PROXY"] = proxyURL
+		filteredEnv["http_proxy"] = proxyURL
+		filteredEnv["https_proxy"] = proxyURL
+		filteredEnv["NO_PROXY"] = "localhost,127.0.0.1,::1"
+		filteredEnv["no_proxy"] = "localhost,127.0.0.1,::1"
 	}
 
 	keys := make([]string, 0, len(filteredEnv))

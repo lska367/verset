@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -49,9 +50,22 @@ func WithWebhookSecrets(webhookSecret, callbackSecret []byte) WebhookOption {
 	return func(p *ExternalWebhookProvider) {
 		if len(webhookSecret) > 0 {
 			p.webhookSecret = append([]byte(nil), webhookSecret...)
+			p.webhookSecretConfigured = true
 		}
 		if len(callbackSecret) > 0 {
 			p.callbackSecret = append([]byte(nil), callbackSecret...)
+			p.callbackSecretConfigured = true
+		}
+	}
+}
+
+// WithWebhookSecret configures a persistent webhook signing secret string; the callback token
+// signing key is deterministically derived from it when no separate callback secret is given.
+func WithWebhookSecret(secret string) WebhookOption {
+	return func(p *ExternalWebhookProvider) {
+		if trimmed := strings.TrimSpace(secret); trimmed != "" {
+			p.webhookSecret = []byte(trimmed)
+			p.webhookSecretConfigured = true
 		}
 	}
 }
@@ -97,18 +111,20 @@ type callbackTokenClaims struct {
 // ExternalWebhookProvider dispatches signed asynchronous verification.requested webhooks to
 // external CI runners and issues/validates single-use 30-minute bundle-scoped callback tokens.
 type ExternalWebhookProvider struct {
-	blobs             domain.BlobStore
-	defaultWebhookURL string
-	callbackBaseURL   string
-	webhookSecret     []byte
-	callbackSecret    []byte
-	httpClient        *http.Client
-	allowInsecureHTTP bool
-	callbackTTL       time.Duration
-	nowFn             func() time.Time
+	blobs                    domain.BlobStore
+	defaultWebhookURL        string
+	callbackBaseURL          string
+	webhookSecret            []byte
+	callbackSecret           []byte
+	webhookSecretConfigured  bool
+	callbackSecretConfigured bool
+	httpClient               *http.Client
+	allowInsecureHTTP        bool
+	callbackTTL              time.Duration
+	nowFn                    func() time.Time
 
-	mu     sync.Mutex
-	leases map[string]*webhookLeaseState
+	mu       sync.Mutex
+	leases   map[string]*webhookLeaseState
 	consumed map[string]int64 // nonce -> expUnix
 }
 
@@ -135,12 +151,34 @@ func NewExternalWebhookProvider(blobs domain.BlobStore, opts ...WebhookOption) *
 		}
 	}
 	if len(p.webhookSecret) == 0 {
+		slog.Warn("verify: external_webhook signing secret is not configured; generating ephemeral fallback secret")
 		p.webhookSecret = randomSecretBytes(32)
 	}
 	if len(p.callbackSecret) == 0 {
-		p.callbackSecret = randomSecretBytes(32)
+		if p.webhookSecretConfigured {
+			p.callbackSecret = deriveCallbackSecret(p.webhookSecret)
+		} else {
+			p.callbackSecret = randomSecretBytes(32)
+		}
 	}
 	return p
+}
+
+// setDefaultsIfEmpty wires orchestrator-level defaults when the provider was constructed without them.
+func (p *ExternalWebhookProvider) setDefaultsIfEmpty(baseURL, defaultWebhookURL string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.callbackBaseURL == "" && strings.TrimSpace(baseURL) != "" {
+		p.callbackBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	}
+	if p.defaultWebhookURL == "" && strings.TrimSpace(defaultWebhookURL) != "" {
+		p.defaultWebhookURL = strings.TrimSpace(defaultWebhookURL)
+	}
+}
+
+// HasPersistentSecret reports whether a non-ephemeral webhook secret was explicitly configured.
+func (p *ExternalWebhookProvider) HasPersistentSecret() bool {
+	return p.webhookSecretConfigured
 }
 
 func (p *ExternalWebhookProvider) Kind() RunnerKind { return RunnerExternalWebhook }
@@ -158,11 +196,19 @@ func (p *ExternalWebhookProvider) Prepare(ctx context.Context, spec SandboxSpec)
 		return nil, fmt.Errorf("%w: external_webhook is forbidden on tainted sessions", domain.ErrTaintedForbidden)
 	}
 
+	p.mu.Lock()
+	defURL := p.defaultWebhookURL
+	cbBase := p.callbackBaseURL
+	p.mu.Unlock()
+
 	target := strings.TrimSpace(spec.ImageOrModuleRef)
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
-		target = p.defaultWebhookURL
+		target = defURL
 	}
 	if err := p.validateWebhookURL(target); err != nil {
+		return nil, err
+	}
+	if err := validateCallbackBaseURL(cbBase); err != nil {
 		return nil, err
 	}
 
@@ -192,9 +238,16 @@ func (p *ExternalWebhookProvider) Execute(ctx context.Context, lease *SandboxLea
 	}
 	p.mu.Lock()
 	state, ok := p.leases[lease.LeaseID]
+	cbBase := p.callbackBaseURL
 	p.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: unknown webhook lease %s", domain.ErrNotFound, lease.LeaseID)
+	}
+	if err := validateCallbackBaseURL(cbBase); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(spec.RunID) == "" {
+		return nil, fmt.Errorf("%w: bundle_id (run_id) is required for webhook callback_url", domain.ErrInvalidInput)
 	}
 
 	callbackToken, err := p.IssueCallbackToken(spec.RunID, spec.RepoID, p.callbackTTL)
@@ -203,10 +256,7 @@ func (p *ExternalWebhookProvider) Execute(ctx context.Context, lease *SandboxLea
 	}
 	now := p.nowFn()
 	deliveryID := domain.MustNewID()
-	callbackURL := ""
-	if p.callbackBaseURL != "" {
-		callbackURL = fmt.Sprintf("%s/api/v1/verification-bundles/%s/ingest", p.callbackBaseURL, spec.RunID)
-	}
+	callbackURL := strings.TrimRight(cbBase, "/") + "/api/v1/verification-bundles/" + spec.RunID + "/ingest"
 
 	bodyObj := map[string]any{
 		"event":          "verification.requested",
@@ -444,6 +494,28 @@ func computeHMACSHA256Hex(secret []byte, msg string) string {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(msg))
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func validateCallbackBaseURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("%w: webhook callback base URL (VERSET_BASE_URL) is required", domain.ErrInvalidInput)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%w: invalid webhook callback base URL %q", domain.ErrInvalidInput, raw)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("%w: unsupported webhook callback base URL scheme %q", domain.ErrInvalidInput, u.Scheme)
+	}
+	return nil
+}
+
+func deriveCallbackSecret(webhookSecret []byte) []byte {
+	mac := hmac.New(sha256.New, webhookSecret)
+	mac.Write([]byte("verset-webhook-callback-v1"))
+	return mac.Sum(nil)
 }
 
 func randomSecretBytes(n int) []byte {
