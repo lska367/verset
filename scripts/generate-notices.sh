@@ -251,8 +251,9 @@ for lock_key in sorted(packages.keys()):
         )
         sys.exit(1)
 
+    is_platform_optional = bool(meta.get("optional")) and bool(meta.get("os") or meta.get("cpu"))
     pkg_dir = root_dir / "web" / lock_key
-    files = find_notice_files(pkg_dir) if pkg_dir.is_dir() else []
+    files = [] if is_platform_optional else (find_notice_files(pkg_dir) if pkg_dir.is_dir() else [])
     file_blocks = [(f.name, read_normalized_text(f)) for f in files]
 
     npm_notices.append({
@@ -261,6 +262,7 @@ for lock_key in sorted(packages.keys()):
         "lock_key": lock_key,
         "license": raw_lic,
         "optional": bool(meta.get("optional")),
+        "platform_optional": is_platform_optional,
         "installed": pkg_dir.is_dir(),
         "files": file_blocks,
     })
@@ -307,14 +309,17 @@ for item in npm_notices:
     lines.append(f"Lock Path : web/{item['lock_key']}")
     lines.append(f"License   : {item['license']}")
     lines.append("-" * 78)
-    if item["files"]:
+    if item["platform_optional"]:
+        lines.append(f"[Notice: platform-specific optional dependency; SPDX license from web/package-lock.json: {item['license']}]")
+        lines.append("")
+    elif item["files"]:
         for fname, text in item["files"]:
             lines.append(f"[File: {fname}]")
             lines.append("")
             lines.append(text)
             lines.append("")
     elif not item["installed"]:
-        note = "optional platform dependency not installed on current host" if item["optional"] else "package directory not present in web/node_modules"
+        note = "optional dependency not installed on current host" if item["optional"] else "package directory not present in web/node_modules"
         lines.append(f"[Notice: {note}; SPDX license from web/package-lock.json: {item['license']}]")
         lines.append("")
     else:
