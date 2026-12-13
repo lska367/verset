@@ -1,4 +1,48 @@
-# Verset
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/verset-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/verset-logo-light.svg" />
+    <img alt="Verset — AI-Native Code Hosting &amp; Change Stack Forge" src="docs/assets/verset-logo-light.svg" width="468" />
+  </picture>
+
+  <p>
+    <strong>Open-source, AI-native code hosting &amp; human-agent collaboration forge.</strong><br />
+    Single static Go binary · Jujutsu (<code>jj</code>) Change Stacks · Zero-Trust MCP · Reproducible Verification Bundles
+  </p>
+
+  <p>
+    <a href="https://github.com/lska367/verset/actions/workflows/ci.yml"><img src="https://github.com/lska367/verset/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-0969da.svg" alt="License: Apache-2.0" /></a>
+    <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.26%2B_static-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.26+ Static Binary" /></a>
+    <a href="docs/design/02-vcs-and-jj-engine.md"><img src="https://img.shields.io/badge/jj-%E2%89%A50.48.0-8250df.svg" alt="Jujutsu >= 0.48.0" /></a>
+    <a href="docs/design/02-vcs-and-jj-engine.md"><img src="https://img.shields.io/badge/Git-%E2%89%A52.42.0-F05032.svg?logo=git&amp;logoColor=white" alt="Git >= 2.42.0" /></a>
+  </p>
+  <p>
+    <a href="docs/design/03-mcp-and-api-contracts.md"><img src="https://img.shields.io/badge/MCP-2025--11--25_%7C_2026--07--28-1a7f37.svg" alt="MCP Dual-Mode Protocol" /></a>
+    <a href="THIRD_PARTY_NOTICES"><img src="https://img.shields.io/badge/Supply_Chain-100%25_Permissive-1a7f37.svg" alt="100% Permissive Dependencies (ADR-004)" /></a>
+    <a href="DESIGN.md"><img src="https://img.shields.io/badge/UI-DESIGN.md_Primer-1f2328.svg" alt="DESIGN.md GitHub Primer UI" /></a>
+    <a href="https://github.com/lska367/verset/stargazers"><img src="https://img.shields.io/github/stars/lska367/verset?style=flat&amp;logo=github" alt="GitHub Stars" /></a>
+    <a href="https://github.com/lska367/verset/issues"><img src="https://img.shields.io/github/issues/lska367/verset?style=flat&amp;logo=github" alt="GitHub Issues" /></a>
+    <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-1a7f37.svg" alt="PRs Welcome" /></a>
+  </p>
+
+  <p>
+    <a href="#embedded-web-workbench">Web Workbench</a> &middot;
+    <a href="#quick-start-with-docker-compose">Quick Start</a> &middot;
+    <a href="#connecting-git-clients">Git &amp; AGit-Flow</a> &middot;
+    <a href="#connecting-mcp-clients">MCP Gateway</a> &middot;
+    <a href="#contributing--pr-process">Contributing</a> &middot;
+    <a href="#documentation">Docs</a>
+  </p>
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/diff-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/diff-light.png" />
+    <img alt="Verset Embedded HITL Web Workbench — Change Stack Diff &amp; Review" src="docs/assets/screenshots/diff-light.png" width="100%" />
+  </picture>
+</p>
 
 **Verset** is an open-source, AI-native code hosting and human-agent collaboration platform licensed under the **Apache-2.0** license.
 
@@ -8,6 +52,86 @@ Designed for 5–50 person AI-native engineering teams and self-hosted developer
 2. **Stable Change Stack (`ChangeStack` & `Change`)** — Jujutsu (`jj`) concurrency semantics anchored on immutable `jj_change_id` values, first-class conflicts, and operation-log recovery, while maintaining 100% standard `git` HTTP/SSH and AGit-Flow compatibility.
 3. **Agent Run / Trajectory (`AgentRun`)** — Structured `OpenTelemetry GenAI` (`gen_ai.*`) and `Agent Trace` execution telemetry with content-addressed blob storage.
 4. **Reproducible Verification (`VerificationBundle`)** — Evidence bundles bound to `(change_id, tree_sha)` with environment digests, test/SAST summaries, flaky tracking, and isolated sandbox adapters (`rootless_container`, `dagger`, `external_webhook`).
+
+---
+
+## Embedded Web Workbench
+
+Verset bundles a zero-external-dependency, GitHub Primer-inspired SvelteKit SPA directly inside the static Go binary (`//go:embed all:build`), styled from [DESIGN.md](DESIGN.md) with automatic **Light / Dark** theme polarity (screenshots below automatically match your GitHub appearance).
+
+### Change Stack Review & HITL-2 Merge Gate
+
+Inspect stacked `jj` changes, verify conflict-free graph status and `tree_sha`-bound `VerificationBundle` evidence, enforce server-side `Author ≠ Approver` isolation, and execute atomic rebase & fast-forward serial merges.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/workbench-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/workbench-light.png" />
+    <img alt="Verset Change Stack Review &amp; HITL-2 Merge Gate" src="docs/assets/screenshots/workbench-light.png" width="100%" />
+  </picture>
+</p>
+
+### Intents & HITL-1 Plan Gate
+
+Review an agent's structured implementation plan — ordered `planned_changes`, requested `target_path_globs`, and verification commands — and explicitly approve before unlocking scoped write permissions.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/intents-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/intents-light.png" />
+    <img alt="Verset Intents &amp; HITL-1 Plan Gate" src="docs/assets/screenshots/intents-light.png" width="100%" />
+  </picture>
+</p>
+
+### Zero-Trust Settings, Scoped Tokens & Immutable Audit Ledger
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Repository Mirror, HITL Policy &amp; <code>vsc_*</code> Tokens</strong><br />
+      <sub>Upstream Git mirroring, <code>require_plan_gate</code> / <code>require_verification</code> policies, and scoped agent capability tokens.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tokens-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/tokens-light.png" />
+        <img alt="Verset Settings, Mirror, Security Policy &amp; Capability Tokens" src="docs/assets/screenshots/tokens-light.png" width="100%" />
+      </picture>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Append-Only Immutable Audit Ledger</strong><br />
+      <sub>SQLite trigger-protected security, taint, verification, review, and merge event trail with live filtering.</sub>
+      <br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/audit-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/audit-light.png" />
+        <img alt="Verset Append-Only Immutable Audit Ledger" src="docs/assets/screenshots/audit-light.png" width="100%" />
+      </picture>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary>Preview both Light &amp; Dark polarities + standalone brand mark</summary>
+  <br />
+  <table>
+    <tr>
+      <td width="50%" align="center">
+        <strong>Light Mode (Default)</strong><br /><br />
+        <img alt="Verset Workbench Light Mode" src="docs/assets/screenshots/diff-light.png" width="100%" />
+      </td>
+      <td width="50%" align="center">
+        <strong>Dark Mode</strong><br /><br />
+        <img alt="Verset Workbench Dark Mode" src="docs/assets/screenshots/diff-dark.png" width="100%" />
+      </td>
+    </tr>
+  </table>
+  <p align="center">
+    <img alt="Verset Brand Mark" src="docs/assets/verset-mark.svg" width="64" /><br />
+    <sub>Brand assets: <a href="docs/assets/verset-mark.svg">verset-mark.svg</a> · <a href="docs/assets/verset-logo-light.svg">verset-logo-light.svg</a> · <a href="docs/assets/verset-logo-dark.svg">verset-logo-dark.svg</a></sub>
+  </p>
+</details>
+
+---
 
 ## Core Security & Identity Model
 

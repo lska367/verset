@@ -56,8 +56,12 @@
   class="shrink-0 {className}"
 >
   {#if name === 'verset'}
-    <path d="M2.5 3.5L8 13L13.5 3.5" stroke-width="1.8" />
-    <path d="M5.5 3.5L8 8L10.5 3.5" stroke-width="1.4" />
+    <path d="M5.2 4.2L8 8.8L10.8 4.2" stroke="var(--fg-muted)" stroke-width="1.25" opacity="0.85" />
+    <path d="M2.8 4.2L8 12.8" stroke="var(--accent-fg)" stroke-width="1.75" />
+    <path d="M13.2 4.2L8 12.8" stroke="var(--done-fg)" stroke-width="1.75" />
+    <circle cx="2.8" cy="4.2" r="1.4" fill="var(--canvas-default)" stroke="var(--accent-fg)" stroke-width="1.2" />
+    <circle cx="13.2" cy="4.2" r="1.4" fill="var(--canvas-default)" stroke="var(--done-fg)" stroke-width="1.2" />
+    <circle cx="8" cy="12.8" r="1.6" fill="var(--canvas-default)" stroke="var(--success-fg)" stroke-width="1.3" />
   {:else if name === 'repo'}
     <path d="M3 2.5A1.5 1.5 0 0 1 4.5 1h8A1.5 1.5 0 0 1 14 2.5v10a1.5 1.5 0 0 1-1.5 1.5H4.5A1.5 1.5 0 0 1 3 12.5v-10Z" />
     <path d="M3 11.5h11" />

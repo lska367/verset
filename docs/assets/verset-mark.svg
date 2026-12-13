@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-label="Verset Logo Mark">
+  <defs>
+    <linearGradient id="verset-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#161B22" />
+      <stop offset="100%" stop-color="#0D1117" />
+    </linearGradient>
+    <linearGradient id="verset-left-arm" x1="26" y1="30" x2="64" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#58A6FF" />
+      <stop offset="100%" stop-color="#1F6FEB" />
+    </linearGradient>
+    <linearGradient id="verset-right-arm" x1="102" y1="30" x2="64" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A371F7" />
+      <stop offset="100%" stop-color="#8957E5" />
+    </linearGradient>
+    <linearGradient id="verset-inner-stack" x1="42" y1="34" x2="86" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#79C0FF" />
+      <stop offset="50%" stop-color="#E6EDF3" />
+      <stop offset="100%" stop-color="#D2A8FF" />
+    </linearGradient>
+  </defs>
+
+  <!-- Flat Primer squircle container -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#verset-bg)" stroke="#30363D" stroke-width="2.5" />
+
+  <!-- Subtle architectural grid rings inside container -->
+  <path d="M24 38H104M24 64H104M24 90H104" stroke="#21262D" stroke-width="1" stroke-dasharray="3 4" />
+
+  <!-- Stacked Change-Stack inner chevron (layer 1: upper revision) -->
+  <path d="M44 36L64 68L84 36" stroke="url(#verset-inner-stack)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.92" />
+
+  <!-- Primary converging V arms: Human Operator (Blue) x Agent Identity (Purple) -->
+  <path d="M28 36L64 98" stroke="url(#verset-left-arm)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M100 36L64 98" stroke="url(#verset-right-arm)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Top-left Human Operator anchor node -->
+  <circle cx="28" cy="36" r="8.5" fill="#0D1117" stroke="#58A6FF" stroke-width="4" />
+  <circle cx="28" cy="36" r="2.6" fill="#79C0FF" />
+
+  <!-- Top-right Agent Identity anchor node -->
+  <circle cx="100" cy="36" r="8.5" fill="#0D1117" stroke="#A371F7" stroke-width="4" />
+  <circle cx="100" cy="36" r="2.6" fill="#D2A8FF" />
+
+  <!-- Bottom Verified Merge / Trunk apex node -->
+  <circle cx="64" cy="98" r="10.5" fill="#0D1117" stroke="#3FB950" stroke-width="4.5" />
+  <path d="M59.5 98L62.6 101.1L68.8 94.9" stroke="#3FB950" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

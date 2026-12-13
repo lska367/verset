@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="468" height="112" viewBox="0 0 468 112" fill="none" role="img" aria-label="Verset — AI-Native Code Hosting &amp; Change-Stack Forge">
+  <defs>
+    <linearGradient id="vl-bg" x1="8" y1="8" x2="96" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F6F8FA" />
+    </linearGradient>
+    <linearGradient id="vl-left" x1="26" y1="30" x2="54" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0969DA" />
+      <stop offset="100%" stop-color="#0550AE" />
+    </linearGradient>
+    <linearGradient id="vl-right" x1="82" y1="30" x2="54" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8250DF" />
+      <stop offset="100%" stop-color="#6639BA" />
+    </linearGradient>
+    <linearGradient id="vl-inner" x1="40" y1="34" x2="68" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#218BFF" />
+      <stop offset="50%" stop-color="#59636E" />
+      <stop offset="100%" stop-color="#8250DF" />
+    </linearGradient>
+  </defs>
+
+  <!-- Brand Mark Squircle -->
+  <g transform="translate(12, 12)">
+    <rect x="2" y="2" width="84" height="84" rx="20" fill="url(#vl-bg)" stroke="#D1D9E0" stroke-width="2" />
+    <path d="M16 26H72M16 44H72M16 62H72" stroke="#E1E7ED" stroke-width="1" stroke-dasharray="2.5 3.5" />
+
+    <!-- Inner stacked change chevron -->
+    <path d="M30 25L44 47L58 25" stroke="url(#vl-inner)" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.88" />
+
+    <!-- Converging Human (Blue) x Agent (Purple) V arms -->
+    <path d="M19 25L44 68" stroke="url(#vl-left)" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M69 25L44 68" stroke="url(#vl-right)" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round" />
+
+    <!-- Top-left Human Operator node -->
+    <circle cx="19" cy="25" r="6" fill="#FFFFFF" stroke="#0969DA" stroke-width="3" />
+    <circle cx="19" cy="25" r="1.9" fill="#0969DA" />
+
+    <!-- Top-right Agent Identity node -->
+    <circle cx="69" cy="25" r="6" fill="#FFFFFF" stroke="#8250DF" stroke-width="3" />
+    <circle cx="69" cy="25" r="1.9" fill="#8250DF" />
+
+    <!-- Bottom Verified Merge node -->
+    <circle cx="44" cy="68" r="7.5" fill="#FFFFFF" stroke="#1A7F37" stroke-width="3.2" />
+    <path d="M40.8 68L43 70.2L47.5 65.7" stroke="#1A7F37" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- Wordmark + Tagline -->
+  <text
+    x="120"
+    y="56"
+    fill="#1F2328"
+    font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"
+    font-size="44"
+    font-weight="700"
+    letter-spacing="-1.2"
+  >Verset</text>
+
+  <!-- Subtle semantic tag pill next to wordmark -->
+  <rect x="284" y="29" width="90" height="24" rx="12" fill="#FBEFFF" stroke="#8250DF" stroke-opacity="0.38" stroke-width="1.2" />
+  <circle cx="298" cy="41" r="3.2" fill="#8250DF" />
+  <text
+    x="335"
+    y="45"
+    text-anchor="middle"
+    fill="#8250DF"
+    font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace"
+    font-size="11.5"
+    font-weight="600"
+  >jj · MCP</text>
+
+  <text
+    x="121"
+    y="82"
+    fill="#59636E"
+    font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"
+    font-size="14"
+    font-weight="500"
+    letter-spacing="0.1"
+  >AI-Native Code Hosting &amp; Change Stack Forge</text>
+</svg>
