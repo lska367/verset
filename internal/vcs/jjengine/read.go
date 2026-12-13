@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/domain"
 )
 
 const emptyGitTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"

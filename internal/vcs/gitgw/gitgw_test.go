@@ -24,12 +24,12 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/store/sqlite"
-	"github.com/verset-dev/verset/internal/vcs/gitgw"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/store/sqlite"
+	"github.com/lska367/verset/internal/vcs/gitgw"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 func TestMain(m *testing.M) {

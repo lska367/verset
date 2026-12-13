@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 var (

@@ -1,11 +1,11 @@
 # Phase 1 (v0.1) 仓库结构、技术栈核验与开发计划
 
 > **文档角色**：Phase 1 (v0.1) 工程脚手架、依赖供应链选型与 M1–M5 研发交付计划  
-> **前置基线**：[00-adr-and-v0.1-scope.md](file:///home/lskam/work/new-Git/docs/design/00-adr-and-v0.1-scope.md)（ADR-001 ~ ADR-006 与共享规范契约）  
+> **前置基线**：[00-adr-and-v0.1-scope.md](./00-adr-and-v0.1-scope.md)（ADR-001 ~ ADR-006 与共享规范契约）  
 > **依赖核验时间**：2026 年 12 月（所有版本号、CGO/纯 Go 特性及开源许可证均已核实，严守 ADR-004 Permissive 红线）
 
 > [!IMPORTANT]
-> **正式命名声明**：本项目已正式定名为 **`Verset`**（模块路径默认 `github.com/verset-dev/verset`，CLI 二进制 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，可在 v0.1 正式发布前按需调整组织名）。
+> **正式命名声明**：本项目已正式定名为 **`Verset`**（模块路径默认 `github.com/lska367/verset`，CLI 二进制 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，可在 v0.1 正式发布前按需调整组织名）。
 
 ---
 
@@ -80,7 +80,7 @@ verset/                                     # Verset 仓库根目录
 ├── Dockerfile                              # 三阶段构建（Node 22 静态编译 -> Go 1.26 静态控制面 -> trixie 运行时）
 ├── Taskfile.yml                            # 统一 build / test / vet / license-check / notices / e2e-container 入口
 ├── THIRD_PARTY_NOTICES                     # Apache-2.0 第三方依赖与运行期 CLI 工具许可证声明清单
-├── go.mod                                  # module github.com/verset-dev/verset (go 1.26)
+├── go.mod                                  # module github.com/lska367/verset (go 1.26)
 └── LICENSE                                 # Apache-2.0
 ```
 

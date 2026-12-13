@@ -13,9 +13,9 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/hitl"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/hitl"
 )
 
 const maxWebhookBodyBytes int64 = 5 << 20 // 5 MiB cap for upstream forge payloads

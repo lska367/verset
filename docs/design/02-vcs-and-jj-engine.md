@@ -1,12 +1,12 @@
 # Phase 1 (v0.1) VCS 网关、`jj` 并发引擎与镜像桥接设计
 
 > **文档状态**：Phase 1 (v0.1) 详细设计规格（Detailed Design Specification）  
-> **基准输入**：[initial-proposal.md](file:///home/lskam/work/new-Git/docs/initial-proposal.md)（第 5.2–5.5 节）、[03-ai-workflow-gaps.md](file:///home/lskam/work/new-Git/docs/research/03-ai-workflow-gaps.md)、[00-adr-and-v0.1-scope.md](file:///home/lskam/work/new-Git/docs/design/00-adr-and-v0.1-scope.md)  
-> **关联设计**：[01-database-schema.md](file:///home/lskam/work/new-Git/docs/design/01-database-schema.md)、[03-mcp-and-api-contracts.md](file:///home/lskam/work/new-Git/docs/design/03-mcp-and-api-contracts.md)、[04-repo-structure-and-dev-plan.md](file:///home/lskam/work/new-Git/docs/design/04-repo-structure-and-dev-plan.md)  
+> **基准输入**：[initial-proposal.md](../initial-proposal.md)（第 5.2–5.5 节）、[03-ai-workflow-gaps.md](../research/03-ai-workflow-gaps.md)、[00-adr-and-v0.1-scope.md](./00-adr-and-v0.1-scope.md)  
+> **关联设计**：[01-database-schema.md](./01-database-schema.md)、[03-mcp-and-api-contracts.md](./03-mcp-and-api-contracts.md)、[04-repo-structure-and-dev-plan.md](./04-repo-structure-and-dev-plan.md)  
 > **所属 Go 包范围**：`internal/vcs/gitgw`、`internal/vcs/jjengine`、`internal/vcs/mirror`（协同 `cmd/verset`、`internal/auth`、`internal/store/sqlite`、`internal/context/repomap`、`internal/hitl`、`internal/verify`）
 
 > [!IMPORTANT]
-> **正式命名声明**：本项目已正式定名为 **`Verset`**（Go 模块路径默认 `github.com/verset-dev/verset`，CLI 二进制名 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，Agent 能力令牌前缀 `vsc_`，人类 PAT 前缀 `vsp_`，内部 Git 引用前缀 `refs/verset/`；组织名可在 v0.1 正式发布前按需调整）。
+> **正式命名声明**：本项目已正式定名为 **`Verset`**（Go 模块路径默认 `github.com/lska367/verset`，CLI 二进制名 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，Agent 能力令牌前缀 `vsc_`，人类 PAT 前缀 `vsp_`，内部 Git 引用前缀 `refs/verset/`；组织名可在 v0.1 正式发布前按需调整）。
 
 ---
 
@@ -236,7 +236,7 @@ $VERSET_DATA_DIR/
 
 - **进程内分片写锁**：`RepoLockManager` 为每个 `repo_id` 维护一个带上下文取消能力的互斥锁（基于 `chan struct{}` size 1，支持 `Acquire(ctx, repoID)` 超时返回 `503 REPO_WRITE_BUSY` 而非无限死等；长期空闲可安全回收未持有槽位）。
 - **跨进程 OS `flock`**：在获取进程内槽位后，立即对 `$VERSET_DATA_DIR/repos/<repo_id>/.repo.lock` 执行非阻塞重试/超时 `unix.Flock(fd, unix.LOCK_EX)`，确保 CLI 工具（如 `verset mirror sync`）或 Hook 独立进程与主控制面严格串行。
-- **锁顺序不变量（对齐 [01-database-schema.md](file:///home/lskam/work/new-Git/docs/design/01-database-schema.md) 第 2.3 节）**：严格遵循 **`Per-Repo Write Mutex` -> `tx_journal.json` 落盘 -> `git`/`jj` 磁盘操作 -> 短暂 SQLite 写事务（`< 10 ms`）更新元数据与 `repositories.jj_last_op_id` -> 清除 `tx_journal.json` -> 释放写锁**。**严禁**在持有 SQLite 写事务期间执行外部 `git` / `jj` 子进程，避免阻塞整个控制面的单写连接池。
+- **锁顺序不变量（对齐 [01-database-schema.md](./01-database-schema.md) 第 2.3 节）**：严格遵循 **`Per-Repo Write Mutex` -> `tx_journal.json` 落盘 -> `git`/`jj` 磁盘操作 -> 短暂 SQLite 写事务（`< 10 ms`）更新元数据与 `repositories.jj_last_op_id` -> 清除 `tx_journal.json` -> 释放写锁**。**严禁**在持有 SQLite 写事务期间执行外部 `git` / `jj` 子进程，避免阻塞整个控制面的单写连接池。
 - **零网络阻塞的 Push 租约流转（核心巧思）**：
   - `git-receive-pack` 先在**无写锁**状态下完成网络解包并把对象落入隔离的 `GIT_QUARANTINE_PATH`；
   - 仅当解包完毕、`git-receive-pack` 触发 `pre-receive`（或 `proc-receive`）时，Hook 进程通过本地 `control.sock` 向控制面请求 **`BeginPushLease(push_tx_id, repo_id)`**，此时控制面获取 `RepoWriteLock` 并赋予一个安全看门狗租约（默认 30 秒 TTL）；

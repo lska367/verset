@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/verify"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/verify"
 )
 
 const inlineTrajectoryLimitBytes = 16 * 1024 // >16 KB trajectories offload to BlobStore

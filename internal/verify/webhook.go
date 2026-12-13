@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/domain"
 )
 
 const (

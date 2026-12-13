@@ -7,8 +7,8 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/store/sqlite"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/store/sqlite"
 )
 
 var (

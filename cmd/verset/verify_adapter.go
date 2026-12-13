@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 
-	"github.com/verset-dev/verset/internal/domain"
-	vmcp "github.com/verset-dev/verset/internal/mcp"
-	"github.com/verset-dev/verset/internal/verify"
+	"github.com/lska367/verset/internal/domain"
+	vmcp "github.com/lska367/verset/internal/mcp"
+	"github.com/lska367/verset/internal/verify"
 )
 
 // verifyTriggerAdapter adapts *verify.Orchestrator to vmcp.VerificationTriggerer so MCP

@@ -8,7 +8,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/domain"
 )
 
 func TestAuthorApproverIsolationMatrix(t *testing.T) {

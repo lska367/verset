@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/domain"
 )
 
 var validHexSHARegex = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)

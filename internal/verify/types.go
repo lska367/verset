@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 // RunnerKind mirrors verification_bundles.runner_kind canonical values for v0.1

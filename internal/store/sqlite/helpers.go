@@ -10,7 +10,7 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/domain"
 )
 
 const (

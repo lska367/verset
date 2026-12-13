@@ -13,10 +13,10 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 func boolPtr(v bool) *bool { return &v }

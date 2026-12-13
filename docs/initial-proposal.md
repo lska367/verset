@@ -1,8 +1,8 @@
 # 面向现代 AI 开发流程的开源代码托管平台初期方案
 
-> **正式定名声明**：本项目已正式定名为 **`Verset`**（Apache-2.0 开源协议，Go 模块路径默认 `github.com/verset-dev/verset`）。  
+> **正式定名声明**：本项目已正式定名为 **`Verset`**（Apache-2.0 开源协议，Go 模块路径默认 `github.com/lska367/verset`）。  
 > **文档性质**：初期产品与系统架构方案（Initial Architectural Blueprint）  
-> **基准依据**：三份已完成交叉核验的 2025–2026 一手调研基线（[开源自部署平台调研](file:///home/lskam/work/new-Git/docs/research/01-self-hosted-platforms.md)、[线上云端与 AI 平台调研](file:///home/lskam/work/new-Git/docs/research/02-hosted-platforms.md)、[AI 开发流程痛点与开源技术基座分析](file:///home/lskam/work/new-Git/docs/research/03-ai-workflow-gaps.md)）及 `#14` 审计约束  
+> **基准依据**：三份已完成交叉核验的 2025–2026 一手调研基线（[开源自部署平台调研](research/01-self-hosted-platforms.md)、[线上云端与 AI 平台调研](research/02-hosted-platforms.md)、[AI 开发流程痛点与开源技术基座分析](research/03-ai-workflow-gaps.md)）及 `#14` 审计约束  
 > **核心约束**：严格区分已核验事实与“待核实”边界；严守 Permissive（Apache-2.0 / MIT）与强传染/Fair Source 协议（GPLv3+ / AGPL-3.0 / FSL-1.1-MIT）的隔离红线；Phase 1 MVP 坚持小团队可交付的克制闭环。
 
 ---
@@ -354,7 +354,7 @@ flowchart TD
 
 ## 6. 已拍板的关键架构决策 (Confirmed Decisions)
 
-> **状态更新**：以下 6 项关键路线选择题已由项目发起人全部正式拍板为 **`[已拍板]`**（保留原备选方案对比供历史溯源）。正式决策记录（ADR-001 ~ ADR-006）、统一规范契约与 Phase 1 (v0.1) 详细边界请参阅：[ADR 与 v0.1 范围基线](file:///home/lskam/work/new-Git/docs/design/00-adr-and-v0.1-scope.md)。
+> **状态更新**：以下 6 项关键路线选择题已由项目发起人全部正式拍板为 **`[已拍板]`**（保留原备选方案对比供历史溯源）。正式决策记录（ADR-001 ~ ADR-006）、统一规范契约与 Phase 1 (v0.1) 详细边界请参阅：[ADR 与 v0.1 范围基线](design/00-adr-and-v0.1-scope.md)。
 
 ### 决策 1：演进起点与产品切入路径（核心路线） `[已拍板 -> ADR-001]`
 * **备选方案 A（已采纳）**：**克制的从零自研轻量原生平台 + 上游 Git Mirror 桥接**。从零构建 Apache-2.0 轻量内核，解决底层原语缺失，同时允许用户把现有 GitHub/GitLab/Forgejo 仓镜像进来作为 AI 工作台试用。
@@ -392,4 +392,4 @@ flowchart TD
 
 ---
 
-> **后续阶段文档入口**：基于上述 6 项已拍板决策的 Phase 1 (v0.1) 详细架构决策记录、共享规范契约与范围基线，详见 [`docs/design/00-adr-and-v0.1-scope.md`](file:///home/lskam/work/new-Git/docs/design/00-adr-and-v0.1-scope.md)。
+> **后续阶段文档入口**：基于上述 6 项已拍板决策的 Phase 1 (v0.1) 详细架构决策记录、共享规范契约与范围基线，详见 [`docs/design/00-adr-and-v0.1-scope.md`](design/00-adr-and-v0.1-scope.md)。

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/domain"
 )
 
 // BeginPushLease acquires the per-repository write lock and opens a time-bounded lease

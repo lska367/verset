@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 const (

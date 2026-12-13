@@ -10,11 +10,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/store/sqlite"
-	"github.com/verset-dev/verset/internal/vcs/gitgw"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
-	"github.com/verset-dev/verset/internal/vcs/mirror"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/store/sqlite"
+	"github.com/lska367/verset/internal/vcs/gitgw"
+	"github.com/lska367/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/vcs/mirror"
 )
 
 func runRepo(ctx context.Context, args []string, stdout, stderr io.Writer) error {

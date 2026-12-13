@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/domain"
 )
 
 // ApplyPatch executes a controlled MCP/UI mutation against an existing Change (Path A) or

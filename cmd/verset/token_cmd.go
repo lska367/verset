@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/store/sqlite"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/store/sqlite"
 )
 
 func runToken(ctx context.Context, args []string, stdout, stderr io.Writer) error {

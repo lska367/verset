@@ -1,4 +1,4 @@
-module github.com/verset-dev/verset
+module github.com/lska367/verset
 
 go 1.26.0
 

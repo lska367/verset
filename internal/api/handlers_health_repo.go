@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 var validSlugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)

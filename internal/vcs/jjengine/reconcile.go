@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/domain"
 )
 
 // ReconcileOnStartup scans all repositories under $VERSET_DATA_DIR/repos/, cleans stale

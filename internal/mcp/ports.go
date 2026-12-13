@@ -11,8 +11,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/domain"
 )
 
 const (

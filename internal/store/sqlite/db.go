@@ -17,8 +17,8 @@ import (
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/domain"
 )
 
 //go:embed migrations/*.sql

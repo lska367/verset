@@ -23,16 +23,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/verset-dev/verset/internal/api"
-	"github.com/verset-dev/verset/internal/auth"
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/hitl"
-	vmcp "github.com/verset-dev/verset/internal/mcp"
-	"github.com/verset-dev/verset/internal/store/sqlite"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
-	"github.com/verset-dev/verset/internal/verify"
-	"github.com/verset-dev/verset/web"
+	"github.com/lska367/verset/internal/api"
+	"github.com/lska367/verset/internal/auth"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/hitl"
+	vmcp "github.com/lska367/verset/internal/mcp"
+	"github.com/lska367/verset/internal/store/sqlite"
+	"github.com/lska367/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/verify"
+	"github.com/lska367/verset/web"
 )
 
 func setupTestEnv(t *testing.T) (*config.Config, *sqlite.Store, *auth.TokenService) {

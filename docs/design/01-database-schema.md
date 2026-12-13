@@ -1,9 +1,9 @@
 # 01. 数据库 Schema、状态机与存储布局设计 (Phase 1 / v0.1)
 
 > **文档状态**：Phase 1 (v0.1) 详细设计定稿  
-> **上游依据**：[initial-proposal.md](file:///home/lskam/work/new-Git/docs/initial-proposal.md)（§5.3–5.5、§6）与已拍板架构决策 `ADR-001` ~ `ADR-006`  
-> **所属 Go 模块与包**：`github.com/verset-dev/verset`（核心落库包：`internal/domain`、`internal/store/sqlite`；联动包：`internal/auth`、`internal/vcs/jjengine`、`internal/vcs/gitgw`、`internal/mcp`、`internal/hitl`、`internal/verify`）  
-> **正式命名声明**：项目已正式定名为 **`Verset`**（Go 模块路径默认 `github.com/verset-dev/verset`，CLI 二进制名 `verset`，Agent 令牌前缀 `vsc_`，人类 PAT 前缀 `vsp_`，数据目录环境变量 `VERSET_DATA_DIR`，可在 v0.1 正式发布前按需调整组织名）。
+> **上游依据**：[initial-proposal.md](../initial-proposal.md)（§5.3–5.5、§6）与已拍板架构决策 `ADR-001` ~ `ADR-006`  
+> **所属 Go 模块与包**：`github.com/lska367/verset`（核心落库包：`internal/domain`、`internal/store/sqlite`；联动包：`internal/auth`、`internal/vcs/jjengine`、`internal/vcs/gitgw`、`internal/mcp`、`internal/hitl`、`internal/verify`）  
+> **正式命名声明**：项目已正式定名为 **`Verset`**（Go 模块路径默认 `github.com/lska367/verset`，CLI 二进制名 `verset`，Agent 令牌前缀 `vsc_`，人类 PAT 前缀 `vsp_`，数据目录环境变量 `VERSET_DATA_DIR`，可在 v0.1 正式发布前按需调整组织名）。
 
 ---
 

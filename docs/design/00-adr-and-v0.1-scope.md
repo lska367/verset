@@ -1,15 +1,15 @@
 # Phase 1 (v0.1) 架构决策记录、规范契约与范围基线
 
 > **文档角色**：Phase 1 (v0.1) 详细设计总纲与跨模块单一事实源（Canonical Baseline）  
-> **前置依据**：[初期产品与技术架构方案](file:///home/lskam/work/new-Git/docs/initial-proposal.md)（6 项决策已全部拍板）  
+> **前置依据**：[初期产品与技术架构方案](../initial-proposal.md)（6 项决策已全部拍板）  
 > **关联设计文档**：
-> - 数据库与存储布局：[01-database-schema.md](file:///home/lskam/work/new-Git/docs/design/01-database-schema.md)
-> - VCS 网关与 `jj` 并发引擎：[02-vcs-and-jj-engine.md](file:///home/lskam/work/new-Git/docs/design/02-vcs-and-jj-engine.md)
-> - MCP、REST API、策略与验证适配器：[03-mcp-and-api-contracts.md](file:///home/lskam/work/new-Git/docs/design/03-mcp-and-api-contracts.md)
-> - 仓库结构、技术栈核验与开发路线：[04-repo-structure-and-dev-plan.md](file:///home/lskam/work/new-Git/docs/design/04-repo-structure-and-dev-plan.md)
+> - 数据库与存储布局：[01-database-schema.md](./01-database-schema.md)
+> - VCS 网关与 `jj` 并发引擎：[02-vcs-and-jj-engine.md](./02-vcs-and-jj-engine.md)
+> - MCP、REST API、策略与验证适配器：[03-mcp-and-api-contracts.md](./03-mcp-and-api-contracts.md)
+> - 仓库结构、技术栈核验与开发路线：[04-repo-structure-and-dev-plan.md](./04-repo-structure-and-dev-plan.md)
 
 > [!IMPORTANT]
-> **正式命名声明**：本项目已正式定名为 **`Verset`**（模块路径默认 `github.com/verset-dev/verset`，CLI 二进制 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，可在 v0.1 正式发布前按需调整组织名）。
+> **正式命名声明**：本项目已正式定名为 **`Verset`**（模块路径默认 `github.com/lska367/verset`，CLI 二进制 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，可在 v0.1 正式发布前按需调整组织名）。
 
 ---
 
@@ -20,7 +20,7 @@ Phase 1 (v0.1) 的四份详细设计文档与后续全部源码实现必须**一
 ### 1.1 全局标识与格式约定
 | 约定项 | 规范标准 | 说明 |
 | :--- | :--- | :--- |
-| **正式项目标识** | 品牌名 **`Verset`** · Go Module `github.com/verset-dev/verset` · 二进制 `verset` | 统一规范标识（组织名可在 v0.1 发布前按需调整） |
+| **正式项目标识** | 品牌名 **`Verset`** · Go Module `github.com/lska367/verset` · 二进制 `verset` | 统一规范标识（组织名可在 v0.1 发布前按需调整） |
 | **数据根目录变量** | `VERSET_DATA_DIR` | 持久化 SQLite DB、裸 Git/jj 仓与大体积 Blob 资产 |
 | **实体主键** | UUIDv7 字符串（`TEXT PRIMARY KEY`） | 按时间单调递增，优化 SQLite/PG B-Tree 局部性 |
 | **VCS 逻辑变更键** | `jj_change_id`（`TEXT`） | Jujutsu 原生稳定 Change ID，不随 Rebase/Amend 改变 |

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/context/repomap"
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/store/sqlite"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/context/repomap"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/store/sqlite"
 )
 
 type countingExtractor struct {
@@ -211,7 +211,7 @@ func TestExtractors_MultiLanguageAndCommentStringIsolation(t *testing.T) {
 
 import (
 	"context"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/domain"
 )
 
 // func FakeLineComment() error

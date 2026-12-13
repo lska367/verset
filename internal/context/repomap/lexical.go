@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/domain"
 )
 
 var errLexicalStop = errors.New("lexical search limit reached")

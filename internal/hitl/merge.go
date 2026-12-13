@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/verset-dev/verset/internal/domain"
-	"github.com/verset-dev/verset/internal/vcs/jjengine"
+	"github.com/lska367/verset/internal/domain"
+	"github.com/lska367/verset/internal/vcs/jjengine"
 )
 
 // MergeStrategyRebaseSerial is the canonical Phase 1 serial rebase+merge strategy.

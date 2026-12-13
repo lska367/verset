@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verset-dev/verset/internal/config"
-	"github.com/verset-dev/verset/internal/domain"
+	"github.com/lska367/verset/internal/config"
+	"github.com/lska367/verset/internal/domain"
 )
 
 const (

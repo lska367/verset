@@ -1,9 +1,9 @@
 # Phase 1 (v0.1) MCP 协议、REST API、零信任策略与沙箱验证适配器契约设计
 
 > **文档状态**：Phase 1 (v0.1) 详细设计规格（Detailed Design Contract）  
-> **基准输入**：[initial-proposal.md](file:///home/lskam/work/new-Git/docs/initial-proposal.md)（第 5.2–5.5 节）、[03-ai-workflow-gaps.md](file:///home/lskam/work/new-Git/docs/research/03-ai-workflow-gaps.md) 及已拍板架构决策 `ADR-001 ~ ADR-006`  
+> **基准输入**：[initial-proposal.md](../initial-proposal.md)（第 5.2–5.5 节）、[03-ai-workflow-gaps.md](../research/03-ai-workflow-gaps.md) 及已拍板架构决策 `ADR-001 ~ ADR-006`  
 > **所属 Go 包范围**：`internal/mcp`、`internal/context/repomap`、`internal/auth`、`internal/api`、`internal/hitl`、`internal/verify`  
-> **正式命名声明**：本项目已正式定名为 **`Verset`**（Go module 默认 `github.com/verset-dev/verset`，CLI 二进制名 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，Agent Token 前缀 `vsc_`，人类 PAT 前缀 `vsp_`，URI Scheme `verset://`，签名请求头前缀 `X-Verset-*`；组织名可在 v0.1 正式发布前按需调整）。
+> **正式命名声明**：本项目已正式定名为 **`Verset`**（Go module 默认 `github.com/lska367/verset`，CLI 二进制名 `verset`，数据目录环境变量 `VERSET_DATA_DIR`，Agent Token 前缀 `vsc_`，人类 PAT 前缀 `vsp_`，URI Scheme `verset://`，签名请求头前缀 `X-Verset-*`；组织名可在 v0.1 正式发布前按需调整）。
 
 ---
 

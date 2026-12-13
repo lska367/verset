@@ -8,7 +8,7 @@ set -euo pipefail
 #   GPL, LGPL, AGPL, MPL, FSL, CDDL, EPL, or any unrecognized/missing license.
 #
 # Audited module set:
-#   - Main module (github.com/verset-dev/verset)
+#   - Main module (github.com/lska367/verset)
 #   - All modules listed in go.mod (direct + indirect)
 #   - All modules actually compiled into packages or tests (`go list -deps` & `go list -test -deps`)
 

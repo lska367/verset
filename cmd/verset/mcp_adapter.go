@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 
-	"github.com/verset-dev/verset/internal/context/repomap"
-	vmcp "github.com/verset-dev/verset/internal/mcp"
+	"github.com/lska367/verset/internal/context/repomap"
+	vmcp "github.com/lska367/verset/internal/mcp"
 )
 
 // repomapContextAdapter adapts *repomap.Service to the narrow vmcp.ContextProvider interface
