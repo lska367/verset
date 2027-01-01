@@ -21,7 +21,7 @@ Verset is a self-hosted code forge designed for teams building with coding agent
 - **A single-node deployment** built around a static Go server and embedded web workbench.
 
 <p align="center">
-  <img src="docs/assets/screenshots/diff-light.png" alt="Verset change stack review workbench" width="100%" />
+  <img src="docs/assets/screenshots/home-light.png" alt="Verset home dashboard" width="100%" />
 </p>
 
 ## Quick start
